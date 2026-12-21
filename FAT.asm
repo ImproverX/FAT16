@@ -771,7 +771,7 @@ ALLFILS:.DB "*.*",0
 ;
 ABOUT:	.DB 01Bh, 05Bh
 	.DB " FAT16 для МДОС/РДС Вектор-06ц"
-	.DB ", версия 0.2 (c)Improver,2026"
+	.DB ", версия 0.3 (c)Improver,2026"
 	.DB 0Dh, 0Ah, 0Ah, "$"
 PROMPT:	.DB 0DH,0AH,"FAT:$"
 SDIR:	.DB " DIR$"
@@ -811,7 +811,7 @@ SHELP:	.DB "Список доступных команд:", 0DH,0AH
 	.DB "EXIT - выход в ОС", 0Dh,0Ah,"$"
 UNDERC:	.DB "Функция в разработке", 0Dh,0Ah,"$"
 ;
-BUF:	.EQU	(((($+689h) / 010h) + 1) * 010h)	; буфер для FAT16
+BUF:	.EQU	1200h	;(((($+74Eh) / 010h) + 1) * 010h)	; буфер для FAT16
 #include "FAT16.inc"
 #include "IDE.inc"
 ;
@@ -821,6 +821,6 @@ BufLD:	.EQU	((((BUFF + 36) / 0100h) + 1) * 0100h)	; Буфер для загру
 ;
 EndProg:              ; метка конца программы - определение свободного места
 ;	.dw $-FS_RST
-;	.dw BUF
+	.dw BUF
 ;	.dw BufLD
 	.END
