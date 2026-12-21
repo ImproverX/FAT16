@@ -8,8 +8,9 @@ DATASEC:.EQU	ROOTSEC+4	; первый сектор области данных
 ROOTLEN:.EQU	DATASEC+4	; количество дескрипторов файлов в корневом каталоге
 ROOTLNS:.EQU	ROOTLEN+2	; размер корневого каталога (в секторах)
 SECINBL:.EQU	ROOTLNS+2	; число секторов в кластере
-FAT_NXT:.EQU	SECINBL+1	; -- для FAT12/32, отключено
-BUFSEC:	.EQU	FAT_NXT+3	; номер сектора, который сейчас считан в буфер
+FSTCLS:	.EQU	SECINBL+1	; первый кластер файла (2 байта)
+CURCLS:	.EQU	FSTCLS+2	; текущий кластер файла при записи (2 байта)
+BUFSEC:	.EQU	CURCLS+2	; номер сектора, который сейчас считан в буфер
 BLKLEN:	.EQU	BUFSEC+4	; осталось прочитать/записать секторов в кластере
 BLKSEC:	.EQU	BLKLEN+1	; номер сектора для чтения/записи
 BNEXT:	.EQU	BLKSEC+4	; номер следующего кластера файла (2 байта при FAT16)
@@ -23,8 +24,7 @@ FLENH:	.EQU	FLEN+2		; старшее слово длины файла (сохр�
 FPOSR:	.EQU	FLENH+2		; позиция чтения в файле
 FNAME:	.EQU	FPOSR+4		; имя файла (сохраняется при открытии)
 FNAMES:	.EQU	FNAME+11	; имя файла в виде строки "8.3" (сохраняется при открытии)
-CORLEN:	.EQU	FNAMES+13	; признак необходимости коррекции длины файла
-BUFCHG:	.EQU	CORLEN+1	; признак "буфер был изменён"
+BUFCHG:	.EQU	FNAMES+13	; признак "буфер был изменён"
 FATNUM:	.EQU	BUFCHG+1	; число копий таблицы FAT
 FATLEN:	.EQU	FATNUM+1	; размер одной таблицы FAT в секторах
 CLSNUM:	.EQU	FATLEN+2	; количество кластеров данных
@@ -265,8 +265,8 @@ CMP_HL_DE:
 ; Вспомогательная процедура: adr(DE)[4 байта] = adr(BC)[4 байта] + HL
 ; ----------------------------------------------------
 ADDW2D:	XRA A
-	CALL $+3
-	CALL $+3
+	CALL	$+3
+	CALL	$+3
 	LDAX B
 	ADC L		;+L+(c)
 	STAX D
@@ -280,7 +280,7 @@ ADDW2D:	XRA A
 ;
 FS_RWBC:CALL	CHKBSEC	; проверка, совпадает ли содержимое буфера с номером сектора
 	RZ
-	LDA BUFCHG
+	LDA	BUFCHG
 	ANA A		; =1 -- буфер требуется сохранить
 	CNZ	SAVBUF	; сохранение буфера на НЖМД
 ;	JMP	FS_RDBF	; и читаем новый сектор
@@ -319,10 +319,10 @@ CHKBSEC:LXI H,BUFSEC	; проверка номера сектора
 SAVBUF:	PUSH D
 	PUSH B
 	XRA  A
-	STA  BUFCHG		; сбрасываем флаг изменения буфера
+	STA	BUFCHG		; сбрасываем флаг изменения буфера
 	CALL	LDSEC		; [C][DE] = номер сектора в буфере
-	CALL SAVB_W		; пишем основной сектор (в т.ч. в 1-ю копию FAT)
-	JC   SAVB_E		; ошибка записи
+	CALL	SAVB_W		; пишем основной сектор (в т.ч. в 1-ю копию FAT)
+	JC	SAVB_E		; ошибка записи
 	; Проверяем, принадлежит ли [C][DE] первой таблице FAT:
 	; 0 <= ([C][DE] - FATSEC) < FATLEN
 	LXI  H, FATSEC		; вычисляем [B][DE] = BUFSEC - FATSEC
@@ -336,27 +336,27 @@ SAVBUF:	PUSH D
 	INX  H
 	MOV  A, C
 	SBB  M
-	JNZ  SAVB_OK		; если < FATSEC (заём) или разница >= 65536 -> не FAT1
-	LHLD FATLEN		; сравниваем DE (смещение) с HL (FATLEN)
-	CALL CMP_HL_DE		; C=1 если FATLEN < DE, Z=1 если FATLEN == DE
-	JC   SAVB_OK		; DE > FATLEN -> не FAT1
-	JZ   SAVB_OK		; DE == FATLEN -> не FAT1
+	JNZ	SAVB_OK		; если < FATSEC (заём) или разница >= 65536 -> не FAT1
+	LHLD	FATLEN		; сравниваем DE (смещение) с HL (FATLEN)
+	CALL	CMP_HL_DE		; C=1 если FATLEN < DE, Z=1 если FATLEN == DE
+	JC	SAVB_OK		; DE > FATLEN -> не FAT1
+	JZ	SAVB_OK		; DE == FATLEN -> не FAT1
 	; Это сектор первой FAT! Дописываем остальные копии (FATNUM - 1)
-	LDA  FATNUM
+	LDA	FATNUM
 	MOV  B, A		; счётчик копий FAT
 	CALL	LDSEC		; восстанавливаем [C][DE] = сектор в FAT1
 SAVB_F:	DCR  B
-	JZ   SAVB_OK		; все копии записаны
+	JZ	SAVB_OK		; все копии записаны
 	PUSH B
-	LHLD FATLEN		; прибавляем FATLEN к [C][DE]
+	LHLD	FATLEN		; прибавляем FATLEN к [C][DE]
 	DAD  D
 	XCHG
 	POP  B
-	JNC  $+4
+	JNC	$+4
 	INR  C			; перенос в старший байт сектора
-	CALL SAVB_W		; пишем сектор в следующую копию FAT
-	JNC  SAVB_F
-	JMP  SAVB_E		; ошибка записи копии FAT
+	CALL	SAVB_W		; пишем сектор в следующую копию FAT
+	JNC	SAVB_F
+	JMP	SAVB_E		; ошибка записи копии FAT
 SAVB_OK:XRA  A			; C=0 (успех)
 SAVB_E:	POP  B
 	POP  D
@@ -366,7 +366,7 @@ SAVB_W:	PUSH B			; запись сектора [C][DE] из BUF
 	PUSH D
 	MVI  B, 0FFh
 	LXI  H, BUF
-	CALL L_RWHD
+	CALL	L_RWHD
 	POP  D
 	POP  B
 	RET
@@ -383,12 +383,12 @@ LDSEC0:	MOV  E, M
 ; Вход:	BNEXT -- текущий кластер
 ; Выход:HL, BNEXT -- следующий кластер (0 = конец записи)
 ;
-FAT_N16:LDA BNEXT+1	; номер следующего кластера файла /256
+FAT_N16:LDA	BNEXT+1	; номер следующего кластера файла /256
 	CALL	GETFSEC	; [C][DE] = FATSEC + [номер кластера FAT]/256
 	CALL	CHKBSEC	; проверка, совпадает ли содержимое буфера с номером сектора
 	CNZ	FS_RDBF	; >> чтение FAT-сектора в буфер
-	JC      FAT_EOF	; >> не прочиталось -- обнуление BNEXT и ret
-	LHLD BNEXT	; номер текущего кластера файла
+	JC	   FAT_EOF	; >> не прочиталось -- обнуление BNEXT и ret
+	LHLD	BNEXT	; номер текущего кластера файла
 	MVI H,0
 	DAD H		; HL = (HL % 256)*2
 	LXI D,BUF
@@ -397,9 +397,9 @@ FAT_N16:LDA BNEXT+1	; номер следующего кластера файл�
 	INX H
 	MOV D,M		; DE = номер следующего кластера
 	CALL	CHK_EOF	; номер кластера >= FFF8h? (до FFFFh)
-	JZ      FAT_EOF	; >> обнуление BNEXT и ret
+	JZ	   FAT_EOF	; >> обнуление BNEXT и ret
 	XCHG
-	SHLD BNEXT	; номер следующего кластера файла
+	SHLD	BNEXT	; номер следующего кластера файла
 	RET
 ;
 ; ====================================================
@@ -477,22 +477,22 @@ FS_FNFN:CALL	FS_FNDN		; поиск следующей записи
 ;        C=1 -- объект не найден или ошибка чтения
 ; ====================================================
 FS_FNDF:PUSH D
-	LDA  CWD+1		; второй символ строки текущего пути
+	LDA	CWD+1		; второй символ строки текущего пути
 	ORA  A
-	JNZ  FS_FF1		; -> не корень ФС
+	JNZ	FS_FF1		; -> не корень ФС
 	CALL	FAT_EOF		; >> обнуление BNEXT
 	LXI  D, ROOTSEC
 	LXI  H, BLKSEC
 	CALL	COPY4		; копируем начальный сектор корня (из adr(ROOTSEC) в adr(BLKSEC), 4 байта)
-	LDA  ROOTLNS
-	JMP  FS_FF2
+	LDA	ROOTLNS
+	JMP	FS_FF2
 ;
 FS_FF1:	LHLD	CWDBLK		; номер кластера текущей директории
 	SHLD	BNEXT		; номер следующего кластера
 	XRA  A
-FS_FF2:	STA  BLKLEN		; осталось прочитать секторов в кластере
+FS_FF2:	STA	BLKLEN		; осталось прочитать секторов в кластере
 	XRA  A
-	STA  DIRREC
+	STA	DIRREC
 	POP  D
 FS_FNDN:PUSH D			; <<< искать дальше, в DE ссылка на маску
 	CALL	FS_NEXT		; >> получить следующую 32-байтную запись в HL
@@ -503,14 +503,14 @@ FS_FNDN:PUSH D			; <<< искать дальше, в DE ссылка на мас
 	STC
 	RZ			; >> достигнут конец каталога (C=1)
 	CPI  0E5h		; признак удалённой записи
-	JZ   FS_FNDN		; пропускаем удалённую запись
+	JZ	FS_FNDN		; пропускаем удалённую запись
 	PUSH H
 	LXI  B, 000Bh		; Проверка на LFN-запись длинного имени (атрибут 0Fh) и метку тома (08h)
 	DAD  B
 	MOV  A, M
 	POP  H
 	ANI  008h		; бит VOLUME_ID (08h) установлен и у метки тома, и у LFN (0Fh)!
-	JNZ  FS_FNDN		; пропускаем LFN и метку тома
+	JNZ	FS_FNDN		; пропускаем LFN и метку тома
 	; Проверка имени по маске
 	PUSH D
 	PUSH H
@@ -518,14 +518,14 @@ FS_FNDN:PUSH D			; <<< искать дальше, в DE ссылка на мас
 	POP  H
 	POP  D
 	RZ			; >> совпало, возврат (C=0, HL = запись)
-	JMP  FS_FNDN		; не совпало, ищем дальше
+	JMP	FS_FNDN		; не совпало, ищем дальше
 
 ; ----------------------------------------------------
 ; Переход к следующей 32-байтной записи каталога
 ; ----------------------------------------------------
-FS_NEXT:LDA  DIRREC
+FS_NEXT:LDA	DIRREC
 	ORA  A
-	JNZ  FSNX1		; -> если DIRREC <> 0, сектор уже загружен в BUFDIR
+	JNZ	FSNX1		; -> если DIRREC <> 0, сектор уже загружен в BUFDIR
 	CALL	FS_RDWR		; вычисление номера следующего сектора каталога
 	RC			; [FIX] если каталог закончился или ошибка FAT -> выход с C=1!
 	LXI  H, DIRSEC		; сохраняем номер сектора текущей директории
@@ -542,9 +542,9 @@ FS_NEXT:LDA  DIRREC
 FSNX1:	MOV  L, A
 	INR  A
 	CPI  10h
-	JC   $+4		; если >= 10h, обнулить DIRREC
+	JC	$+4		; если >= 10h, обнулить DIRREC
 	XRA  A
-	STA  DIRREC		; сохраняем номер следующей записи
+	STA	DIRREC		; сохраняем номер следующей записи
 FSNFP:	MVI  H, 0		; HL = [00][DIRREC]
 	DAD  H
 	DAD  H
@@ -556,7 +556,7 @@ FSNFP:	MVI  H, 0		; HL = [00][DIRREC]
 	RET
 ;
 FAT_EOF:LXI  H, 0	; обнуление BNEXT
-	SHLD BNEXT	; номер следующего кластера файла
+	SHLD	BNEXT	; номер следующего кластера файла
 	RET
 ;
 COPY4:	LXI B,4		; копировать из adr(DE) в adr(HL) 4 байта
@@ -586,16 +586,16 @@ COPY1:	LDAX D
 ; ====================================================
 STRMASK:LDAX D			; [FIX] проверка на служебные имена "." и ".."
 	CPI  '.'
-	JZ   STRM_DOT		; если маска начинается с '.', сравниваем все 11 байт целиком
+	JZ	STRM_DOT		; если маска начинается с '.', сравниваем все 11 байт целиком
 	MVI  C, 8		; 1. Сравниваем основную часть имени (8 байт)
 	CALL	STRM_P		; сравнение части до '.' или конца строки
 	RNZ			; основная часть не совпала -> Z=0
 	; Проверяем разделитель на границе имени (на 9-й позиции)
 	CALL	STRMSLD		; читаем текущий символ маски
 	ORA  A
-	JZ   STRM_E0		; конец маски (нет точки) -> проверим, не было ли '*'
+	JZ	STRM_E0		; конец маски (нет точки) -> проверим, не было ли '*'
 	CPI  ' '
-	JZ   STRM_E0		; пробел -> проверим, не было ли '*'
+	JZ	STRM_E0		; пробел -> проверим, не было ли '*'
 	CPI  '.'
 	RNZ			; после 8 символов имени не '.', не ' ' и не 0 -> не совпало (Z=0)
 	INX  D			; пропускаем '.'
@@ -621,7 +621,7 @@ STRME0L:MOV  A, M
 	RNZ			; расширение не пустое -> не совпало (Z=0)
 	INX  H
 	DCR  C
-	JNZ  STRME0L
+	JNZ	STRME0L
 	RET			; Z=1 -> совпало!
 ;
 ; ----------------------------------------------------
@@ -633,27 +633,27 @@ STRM_P:	MOV  A, C
 	RZ			; все C байт секции проверены (Z=1)
 	CALL	STRMSLD		; читаем символ маски (в верхнем регистре)
 	ORA  A
-	JZ   STRMP_S		; конец строки -> остаток секции должен быть заполнен пробелами
+	JZ	STRMP_S		; конец строки -> остаток секции должен быть заполнен пробелами
 	CPI  ' '
-	JZ   STRMP_S		; пробел -> остаток секции должен быть заполнен пробелами
+	JZ	STRMP_S		; пробел -> остаток секции должен быть заполнен пробелами
 	CPI  '.'
-	JZ   STRMP_S		; точка -> остаток имени должен быть заполнен пробелами
+	JZ	STRMP_S		; точка -> остаток имени должен быть заполнен пробелами
 	CPI  '*'
-	JZ   STRMP_W		; '*' -> пропускаем весь остаток текущей секции!
+	JZ	STRMP_W		; '*' -> пропускаем весь остаток текущей секции!
 	CPI  '?'
-	JZ   STRMP_N		; '?' -> совпадает с любым символом секции
+	JZ	STRMP_N		; '?' -> совпадает с любым символом секции
 	CMP  M			; обычное сравнение символа
 	RNZ			; не совпало -> Z=0
 STRMP_N:INX  H
 	INX  D
 	DCR  C
-	JMP  STRM_P
+	JMP	STRM_P
 ;
 ; Встретилась '*': пропускаем оставшиеся C байт секции в HL и символы до разделителя в DE
 STRMP_W:MOV  A, C
 	ADD  L
 	MOV  L, A
-	JNC  $+4
+	JNC	$+4
 	INR  H			; HL += C (пропустили остаток секции в имени каталога)
 STRMW_L:INX  D
 	CALL	STRMSLD
@@ -663,7 +663,7 @@ STRMW_L:INX  D
 	RZ
 	CPI  '.'
 	RZ
-	JMP  STRMW_L
+	JMP	STRMW_L
 ;
 ; Разделитель ('.', ' ', 0) встретился раньше конца секции -> проверяем пробелы в HL
 STRMP_S:MOV  A, M
@@ -671,7 +671,7 @@ STRMP_S:MOV  A, M
 	RNZ			; в имени каталога не пробел -> не совпало (Z=0)
 	INX  H
 	DCR  C
-	JNZ  STRMP_S
+	JNZ	STRMP_S
 	RET			; Z=1
 ;
 ; Чтение символа (DE) с переводом a..z -> A..Z
@@ -688,13 +688,13 @@ STRM_DOT:
 	MVI  C, 11		; проверяем все 11 байт записи каталога
 STRMDL:	LDAX D
 	ORA  A
-	JZ   STRMP_S		; маска закончилась -> хвост записи должен быть из пробелов (Z=1/0)
+	JZ	STRMP_S		; маска закончилась -> хвост записи должен быть из пробелов (Z=1/0)
 	CMP  M
 	RNZ			; не совпало -> Z=0
 	INX  D
 	INX  H
 	DCR  C
-	JNZ  STRMDL
+	JNZ	STRMDL
 	RET			; Z=1
 ;
 ;; HL - addr for store readed data
@@ -742,65 +742,65 @@ FSRD1:	LXI  D, DATASEC	; первый сектор области данных
 	LXI  H,	BLKSEC
 	CALL	MULDB	; >> BLKSEC= сектор чтения/записи {DATASEC + (BNEXT-2)*SECINBL}
 	CALL	FAT_N16	; !!! ;CALL	 FAT_NXT	; >>>>>> PVV only fat16
-	LDA SECINBL	; число секторов в кластере
-FSRD2:	DCR A
-	STA BLKLEN	; осталось прочитать секторов в кластере
-	LXI H,BLKSEC
-	MOV E,M
-	INR M		; номер сектора +1 (в BLKSEC)
-	INX H
-	MOV D,M
-	JNZ $+4
-	INR M
-	INX H
-	MOV C,M		; читаем номер сектора из BLKSEC в (C)(DE)
-	JNZ $+4
-	INR M
-	POP H
+	LDA	SECINBL	; число секторов в кластере
+FSRD2:	DCR  A
+	STA	BLKLEN	; осталось прочитать секторов в кластере
+	LXI  H, BLKSEC
+	MOV  E, M
+	INR  M		; номер сектора +1 (в BLKSEC)
+	INX  H
+	MOV  D, M
+	JNZ	$+4
+	INR  M
+	INX  H
+	MOV  C, M	; читаем номер сектора из BLKSEC в (C)(DE)
+	JNZ	$+4
+	INR  M
+	POP  H
 	RET
 ;
-SHL_D:	MOV A,E
-	ADD A
-	MOV E,A
-	MOV A,D
-	ADC A
-	MOV D,A
-	MOV A,C
-	ADC A
-	MOV C,A
-	MOV A,B
-	ADC A
-	MOV B,A
+SHL_D:	MOV  A, E
+	ADD  A
+	MOV  E, A
+	MOV  A, D
+	ADC  A
+	MOV  D, A
+	MOV  A, C
+	ADC  A
+	MOV  C, A
+	MOV  A, B
+	ADC  A
+	MOV  B, A
 	RET
 ;
-ADD_D:	MOV A,M
-	ADD E
-	MOV M,A
-	INX H
-	MOV A,M
-	ADC D
-	MOV M,A
-	INX H
-	MOV A,M
-	ADC C
-	MOV M,A
-	INX H
-	MOV A,M
-	ADC B
-	MOV M,A
+ADD_D:	MOV  A, M
+	ADD  E
+	MOV  M, A
+	INX  H
+	MOV  A, M
+	ADC  D
+	MOV  M, A
+	INX  H
+	MOV  A, M
+	ADC  C
+	MOV  M, A
+	INX  H
+	MOV  A, M
+	ADC  B
+	MOV  M, A
 	RET
 ;
-MULDB:	CALL $+3	; adr(HL)[4б]= adr(HL)[4б] + [(BC)(DE)] * A
-	CALL $+3
-	CALL $+3
+MULDB:	CALL	$+3	; adr(HL)[4б]= adr(HL)[4б] + [(BC)(DE)] * A
+	CALL	$+3
+	CALL	$+3
 	RRC
 	PUSH PSW
 	JNC	MULDB1
 	PUSH H
 	CALL	ADD_D	; >>
-	POP H
+	POP  H
 MULDB1:	CALL	SHL_D	; >> (можно перенести сюда)
-	POP PSW
+	POP  PSW
 	RET
 ;
 ; ====================================================
@@ -849,7 +849,7 @@ FS_CD2:	LDAX D
 	RET			; >>> ошибка (молчаливую обрезку убрали)
 FS_CD4:	MVI  M, 0		; завершаем имя в FNAMES нулём
 	PUSH D			; сохраняем позицию в строке пути
-	LDA  CWD+1		; мы в корневом каталоге ("\",00)?
+	LDA	CWD+1		; мы в корневом каталоге ("\",00)?
 	ORA  A
 	JNZ	FS_CD4A		; нет -> обычная обработка через FS_FNDF
 	LHLD	FNAMES		; проверяем первые два символа FNAMES
@@ -907,13 +907,13 @@ FS_CDB:	DCX  H
 	MVI  M, 0
 	CPI  05Ch	;'\'
 	JNZ	FS_CDB
-	STA  CWD		; восстановить корневой '\' в CWD[0]
+	STA	CWD		; восстановить корневой '\' в CWD[0]
 	JMP	FS_CD6
 ;
 FS_CD5:	LXI  D, CWD+240		; защита от переполнения буфера CWD
 	CALL	CMP_HL_DE
 	JNC	FS_CD6		; >> путь глубже 240 символов
-	LDA  CWD+1		; [FIX] в корне ("\",00) '\' уже стоит --
+	LDA	CWD+1		; [FIX] в корне ("\",00) '\' уже стоит --
 	ORA  A			; второй не добавляем (лечение "\\DIR1")
 	JZ	FS_CD5B
 	MVI  M, 05Ch	;'\'
@@ -977,36 +977,38 @@ F_OPEN:	CALL	L_FRCL	; обнуляем запись параметров фай�
 ;
 FS_OPEN:		; << открытие объекта. Предварительно требуется сделать F_FRCL и FS_FNDF/FS_FNDN
 	PUSH H		; адрес записи каталога (FS_GETB портит регистры)
-	CALL FS_GETB	; DE = FstClusLO, BC = FstClusHI
+	CALL	FS_GETB	; DE = FstClusLO, BC = FstClusHI
 	XCHG
-	SHLD BNEXT	; младшее слово первого кластера
-	XRA A		; старшее слово = 0 (FAT16)
-	STA BLKLEN	; счётчик секторов в кластере = 0
-	POP B		; BC = адрес записи каталога
-	LXI D, FNAME	; DE = приёмник сырого имени (11 байт)
-	LXI H, FNAMES	; HL = приёмник строки "8.3"
-	MVI A, 8
-	CALL L_NFCP
-	MVI M, '.'
-	INX H
-	MVI A, 3
-	CALL L_NFCP
-	MVI M, 0	; терминатор FNAMES
+	SHLD	BNEXT	; младшее слово первого кластера
+	SHLD	FSTCLS	; сохраняем исходный первый кластер файла
+	XRA  A		; старшее слово = 0 (FAT16)
+	STA	BLKLEN	; счётчик секторов в кластере = 0
+	POP  B		; BC = адрес записи каталога
+	LXI  D, FNAME	; DE = приёмник сырого имени (11 байт)
+	LXI  H, FNAMES	; HL = приёмник строки "8.3"
+	MVI  A, 8
+	CALL	L_NFCP
+	MVI  M, '.'
+	INX  H
+	MVI  A, 3
+	CALL	L_NFCP
+	MVI  M, 0	; терминатор FNAMES
 	LDAX B		; байт атрибута (запись+11)
-	ANI 018h
-	JNZ L_FRC0	; каталог или метка тома
-	LXI H, 0011h	; размер: запись+28 = (запись+11)+17
-	DAD B
+	ANI  018h
+	JNZ	L_FRC0	; каталог или метка тома
+	LXI  H, 0011h	; размер: запись+28 = (запись+11)+17
+	DAD  B
 	XCHG
-	LXI H, FLEN
-	CALL COPY4	; 4 байта little-endian
+	LXI  H, FLEN
+	CALL	COPY4	; 4 байта little-endian
 	RET
 ;
 L_FRCL:	LXI  H, 0	; очистка записи параметров файла
 	SHLD	FBLEN
 	SHLD	FNAME	; обнуляем начало имени файла
+	SHLD	CURCLS
 L_FRC0:	PUSH PSW
-	LXI  H, FLEN	; обнуляем запись о длине файла и позицию чтения
+	LXI  H, FLEN	; обнуляем запись о длине файла и позицию чтения (FLEN, FLENH, FPOSR, FPOSR+2)
 	LXI  B, 0008h	; счётчик
 L_FRC1:	MOV  M, B
 	INX  H
@@ -1173,7 +1175,7 @@ FNC01:	LHLD	FATLEN		; проверяем, не вышли ли за предел
 	JZ	FNC_ERR
 	PUSH D			; сохраняем смещение сектора внутри FAT
 	MOV A, E
-	CALL GETFSEC		; вычисляем абсолютный сектор: [C][DE] = FATSEC + E (D=0 для FAT16)
+	CALL	GETFSEC		; вычисляем абсолютный сектор: [C][DE] = FATSEC + E (D=0 для FAT16)
 	CALL	FS_RWBC		; читаем сектор FAT в BUF (сохранив старый при BUFCHG=1)
 	POP  D			; DE = смещение сектора внутри FAT
 	RC			; ошибка чтения/записи -> выход с C=1
@@ -1197,9 +1199,9 @@ FNC03:	MVI  M, 0FFh		; помечаем старший байт кластера
 	MOV  H, E		; H = старший байт номера кластера (номер сектора FAT)
 	MOV  L, B		; L = младший байт номера кластера (индекс в секторе)
 	XCHG			; DE = найденный номер кластера
-	LHLD CLSNUM		; HL = максимальный индекс (CLSNUM)
+	LHLD	CLSNUM		; HL = максимальный индекс (CLSNUM)
 	INX  H			; HL = CLSNUM + 1 (максимальный валидный номер кластера)
-	CALL CMP_HL_DE		; C=1 если (CLSNUM + 1) < DE (вышли за пределы тома!)
+	CALL	CMP_HL_DE		; C=1 если (CLSNUM + 1) < DE (вышли за пределы тома!)
 	RC			; если C=1 -> вернуть ошибку "нет места"!
 	XCHG			; возвращаем номер кластера в HL
 	XRA  A			; C=0 (успех)
@@ -1209,7 +1211,7 @@ FNC_ERR:STC			; C=1 (диск переполнен)
 	RET
 ;
 ; ====================================================
-; Потоковая запись в открытый файл (дозапись / перезапись с текущей позиции)
+; Потоковая запись в открытый файл
 ; Вход:  HL = адрес данных в ОЗУ, BC = сколько байтов записать
 ; Выход: C=0 -- записано, HL = конец данных в ОЗУ
 ;        C=1 -- ошибка записи или диск переполнен
@@ -1218,113 +1220,84 @@ F_WRITE:MOV  A, B
 	ORA  C
 	RZ			; размер = 0 -> выход (C=0)
 	PUSH H			; [источник данных]
-	; Обновляем FPOSR += BC и при FPOSR > FLEN увеличиваем FLEN
-	LHLD FPOSR
+	LHLD	FPOSR		; продвигаем FPOSR += BC
 	DAD  B
-	SHLD FPOSR
-	JNC  FWR_S1
-	LHLD FPOSR+2
+	SHLD	FPOSR
+	JNC	FWRLP
+	LHLD	FPOSR+2
 	INX  H
-	SHLD FPOSR+2
-FWR_S1:	LXI  H, FPOSR		; сравниваем (FLENH:FLEN) с (FPOSR+2:FPOSR)
-	LDA  FLEN
-	SUB  M
-	INX  H
-	LDA  FLEN+1
-	SBB  M
-	INX  H
-	LDA  FLENH
-	SBB  M
-	INX  H
-	LDA  FLENH+1
-	SBB  M
-	JNC  FWRLP		; FLEN >= FPOSR -> размер файла не вырос
-	LXI  D, FPOSR		; FLEN < FPOSR -> обновляем FLEN = FPOSR
-	LXI  H, FLEN
-	CALL COPY4
+	SHLD	FPOSR+2
 
 FWRLP:	MOV  A, B		; Основной цикл записи (BC байт)
 	ORA  C
-	JZ   FWR_OK		; всё записано
-	LHLD FBLEN
+	JZ	FWR_OK		; всё записано
+	LHLD	FBLEN
 	MOV  A, H
 	ORA  L
-	JNZ  FWR_BUF		; в буфере BUFDIR уже есть хвост -> дополняем его
-	; Буфер пуст (FBLEN == 0): проверяем, можно ли писать >= 512 байт напрямую
+	JNZ	FWR_BUF		; в буфере BUFDIR уже есть хвост -> дополняем его
+	; Буфер пуст (FBLEN == 0): проверяем прямой путь >= 512 байт
 	MOV  A, B
 	CPI  2
-	JC   FWR_B0		; < 512 байт -> кладём в буфер BUFDIR
+	JC	FWR_B0		; < 512 байт -> кладём в буфер BUFDIR
 	POP  H			; HL = текущий источник данных
 	PUSH B
-	CALL WR_SEC		; пишем 1 сектор напрямую из HL (с выделением кластера при нужде)
+	CALL	WR_SEC		; пишем 1 сектор напрямую из HL
 	POP  B
-	RC			; ошибка записи или нет места
+	RC			; ошибка записи или диск переполнен
 	DCR  B
 	DCR  B			; BC -= 512
 	INR  H
 	INR  H			; HL += 512
 	PUSH H			; [новый источник данных]
-	JMP  FWRLP
-;
+	JMP	FWRLP
+
 FWR_B0:	LXI  H, BUFDIR		; инициализируем пустой буфер записи
-	SHLD FBPOS
-FWR_BUF:			; Дописываем в BUFDIR до 512 байт: space = 512 - FBLEN
+	SHLD	FBPOS
+FWR_BUF:			; Вычисляем свободное место в буфере: DE = 512 - FBLEN
+	LHLD	FBLEN
+	XCHG			; DE = FBLEN
 	LXI  H, 0200h
-	LDA  FBLEN
-	MOV  E, A
-	LDA  FBLEN+1
-	MOV  D, A		; DE = FBLEN
 	MOV  A, L
 	SUB  E
 	MOV  L, A
 	MOV  A, H
 	SBB  D
-	MOV  H, A		; HL = свободное место в буфере (512 - FBLEN)
-	CALL SUBHB		; HL = space - BC
-	JNC  FWR_BL		; весь остаток BC помещается в буфер!
-	; В буфер помещается только часть (space байт):
-	LHLD FBLEN
-	MOV  A, L
-	CMA
-	MOV  E, A
-	MOV  A, H
-	CMA
-	MOV  D, A
-	INX  D			; DE = -FBLEN
-	LXI  H, 0200h
-	DAD  D			; HL = space = 512 - FBLEN
-	PUSH H			; [сколько скопируем]
+	MOV  H, A		; HL = space (512 - FBLEN)
+	PUSH H			; [space]
+	CALL	SUBHB		; HL = space - BC
+	POP  D			; DE = space
+	JNC	FWR_BL		; весь остаток BC помещается в буфер (space >= BC)
+	; В буфер помещается только часть (DE = space байт):
 	MOV  A, C
-	SUB  L
+	SUB  E
 	MOV  C, A
 	MOV  A, B
-	SBB  H
+	SBB  D
 	MOV  B, A		; BC -= space (остаток после заполнения буфера)
-	POP  D			; DE = space
 	POP  H			; HL = источник данных
 	PUSH B			; [остаток BC]
 	MOV  B, D
 	MOV  C, E		; BC = space
 	XCHG			; DE = источник
-	LHLD FBPOS		; HL = приёмник в BUFDIR
-	CALL COPY		; копируем; после COPY: DE = новый источник
+	LHLD	FBPOS		; HL = приёмник в BUFDIR
+	CALL	COPY		; копируем; после COPY: DE = новый источник
 	POP  B			; BC = остаток
 	PUSH D			; [новый источник]
 	LXI  H, BUFDIR
-	CALL WR_SEC		; сбрасываем заполненный буфер BUFDIR (512 байт) на диск
+	CALL	WR_SEC		; сбрасываем заполненный буфер BUFDIR (512 байт) на диск
 	RC
 	LXI  H, 0
-	SHLD FBLEN		; буфер снова пуст
-	JMP  FWRLP
+	SHLD	FBLEN		; буфер снова пуст
+	JMP	FWRLP
 
 FWR_BL:	; Весь остаток BC помещается в BUFDIR (FBLEN + BC <= 512)
-	LHLD FBLEN
+	LHLD	FBLEN
 	DAD  B
-	SHLD FBLEN		; FBLEN += BC
+	SHLD	FBLEN		; FBLEN += BC
 	POP  D			; DE = источник
-	LHLD FBPOS		; HL = приёмник в BUFDIR
-	CALL COPY		; после COPY: HL = конец в BUFDIR, DE = конец источника
-	SHLD FBPOS
+	LHLD	FBPOS		; HL = приёмник в BUFDIR
+	CALL	COPY		; после COPY: HL = конец в BUFDIR, DE = конец источника
+	SHLD	FBPOS
 	XCHG			; HL = конец источника данных
 	XRA  A			; C=0
 	RET
@@ -1332,159 +1305,191 @@ FWR_BL:	; Весь остаток BC помещается в BUFDIR (FBLEN + BC 
 FWR_OK:	POP  H			; восстанавливаем HL = конец источника данных
 	XRA  A			; C=0
 	RET
-;
+
 ; ----------------------------------------------------
 ; Запись одного сектора (512 байт) из [HL] в текущий файл
 ; При необходимости выделяет новый кластер и связывает цепочку в FAT.
-; Портит: BC, DE, HL
-; Выход:  C=1 при ошибке диска или нехватке места
+; Выход: C=1 при ошибке диска или нехватке места
 ; ----------------------------------------------------
 WR_SEC:	PUSH H			; [адрес данных 512 байт]
-	LDA  BLKLEN
+	LDA	BLKLEN
 	ORA  A
-	JNZ  WRS_GO		; в текущем кластере ещё есть свободные сектора
-	; Нужен новый кластер (или переход к следующему существующему)
-	LHLD BNEXT
+	JNZ	WRS_GO		; в текущем кластере ещё есть сектора
+	LHLD	BNEXT
 	MOV  A, H
 	ORA  L
-	JNZ  WRS_EX		; у файла уже есть следующий кластер (перезапись) -> используем его!
-	; Достигнут конец цепочки (или файл пустой) -> выделяем новый кластер
-	LHLD BLKSEC		; берём старший байт предыдущего кластера как подсказку для FNDCL
-	MOV  D, H		; (если BLKSEC=0, D=0 -> поиск с начала FAT)
-	CALL FNDCL		; HL = новый свободный кластер (помечен FFFFh в FAT)
-	JC   WRS_ER		; диск переполнен или ошибка
-	SHLD BNEXT		; BNEXT = новый кластер
-	; Привязываем новый кластер к предыдущему (или к записи каталога, если файл был пуст)
-	LHLD BLKSEC		; проверяем, был ли у файла предыдущий кластер
+	JNZ	WRS_EX		; у файла уже есть следующий кластер -> используем его
+	; Достигнут конец цепочки (или файл пуст) -> выделяем новый кластер
+	LHLD	CURCLS		; старший байт предыдущего кластера = подсказка для FNDCL
+	MOV  D, H
+	CALL	FNDCL		; HL = новый свободный кластер (помечен FFFFh в FAT)
+	JC	WRS_ER		; диск переполнен или ошибка
+	SHLD	BNEXT
+	LHLD	CURCLS		; проверяем, был ли у файла предыдущий кластер
 	MOV  A, H
 	ORA  L
-	JZ   WRS_1ST		; файл был пуст -> сохраним первый кластер в DIRSEC при F_CLOSE (или сейчас)
-	XCHG			; DE = предыдущий кластер
-	LHLD BNEXT		; HL = новый кластер
-	CALL FAT_SET		; связываем: FAT[DE] = новый кластер
-	JC   WRS_ER
-	JMP  WRS_EX
+	JNZ	WRS_LNK		; был -> связываем в FAT
+	LHLD	BNEXT		; файл был пуст -> сохраняем первый кластер в FSTCLS для F_CLOSE
+	SHLD	FSTCLS
+	JMP	WRS_EX
+WRS_LNK:XCHG			; DE = предыдущий кластер
+	LHLD	BNEXT		; HL = новый кластер
+	CALL	FAT_SET		; FAT[DE] = новый кластер
+	JC	WRS_ER
 
-WRS_1ST:; Сохраняем первый кластер в BLKSEC+2 (временно, чтобы F_CLOSE записал его в каталог)
-	; А лучше: запишем сразу через временную переменную или обновим в F_CLOSE.
-	; Используем CORLEN / FNAME+11? Нет, запишем в каталог в F_CLOSE, если FstClusLO == 0!
-	; Для этого сохраним первый кластер в FNAME+11 (там 2 свободных байта перед FNAMES? Нет, там сразу FNAMES).
-	; Проще: перечитаем сектор каталога в F_CLOSE или используем 2 байта из FAT_NXT (оно отключено!).
-	LHLD BNEXT
-	SHLD FAT_NXT		; сохраняем первый кластер файла в FAT_NXT!
-
-WRS_EX:	LHLD BNEXT		; запоминаем текущий кластер в BLKSEC (временно) для связки следующего
-	; Вычисляем первый сектор кластера BNEXT: DATASEC + (BNEXT - 2) * SECINBL
+WRS_EX:	LHLD	BNEXT
+	SHLD	CURCLS		; обновляем текущий кластер файла
 	LXI  D, DATASEC
 	LXI  H, BLKSEC
-	CALL COPY4
-	LHLD BNEXT
+	CALL	COPY4		; BLKSEC = DATASEC
+	LHLD	BNEXT
 	DCX  H
 	DCX  H
 	XCHG
 	LXI  B, 0
-	LDA  SECINBL
+	LDA	SECINBL
 	LXI  H, BLKSEC
-	CALL MULDB		; BLKSEC = первый сектор кластера
-	; Продвигаем BNEXT на следующий кластер в FAT (если перезаписываем существующий файл)
-	; Для только что выделенного кластера FAT_N16 вернёт BNEXT = 0 (так как там FFFFh)
-	LHLD BNEXT
-	PUSH H			; сохраняем номер текущего кластера
-	CALL FAT_N16		; BNEXT = следующий кластер (или 0)
-	POP  H			; HL = номер текущего кластера
-	; Сохраняем номер текущего кластера в FAT_NXT+2 (если первый уже занят) или в кортеж?
-	; Внимание: BLKSEC инкрементируется по секторам, поэтому текущий кластер храним в CORLEN (2 байта: CORLEN+BUFCHG? Нет!)
-	; Проще: в начале WR_SEC при выделении нового кластера (когда BNEXT == 0)
-	; предыдущий кластер = (текущий BLKSEC - DATASEC) / SECINBL + 2, ЛИБО храним его в FNAME+11?
-	; Нет, у нас есть 3 байта FAT_NXT! FAT_NXT[0..1] = первый кластер, но при переходе на 2-й кластер
-	; можно сразу обновить запись в каталоге или хранить текущий кластер в отдельном слове.
-	LDA  SECINBL
+	CALL	MULDB		; BLKSEC = DATASEC + (BNEXT - 2) * SECINBL
+	CALL	FAT_N16		; BNEXT = следующий кластер (или 0)
+	LDA	SECINBL
 WRS_GO:	DCR  A
-	STA  BLKLEN
+	STA	BLKLEN
 	LXI  H, BLKSEC
 	MOV  E, M
 	INR  M
 	INX  H
 	MOV  D, M
-	JNZ  $+4
+	JNZ	$+4
 	INR  M
 	INX  H
 	MOV  C, M
-	JNZ  $+4
+	JNZ	$+4
 	INR  M
 	POP  H			; адрес данных 512 байт
 	MVI  B, 0FFh		; запись
-	JMP  L_RWHD
+	JMP	L_RWHD
 
 WRS_ER:	POP  H
 	STC
 	RET
-;
+
 ; ====================================================
-; Закрытие / синхронизация файла после записи (сброс хвоста, FAT и каталога)
+; Закрытие / синхронизация файла после записи
+; Сбрасывает хвост сектора, обрезает лишние кластеры по FPOSR,
+; обновляет FAT и размер файла в каталоге.
 ; Выход: C=0 -- успех, C=1 -- ошибка записи
 ; ====================================================
-F_CLOSE:LHLD FBLEN
+F_CLOSE:LHLD	FBLEN
 	MOV  A, H
 	ORA  L
-	JZ   FCL_FAT		; хвоста в BUFDIR нет -> сразу сбрасываем FAT и каталог
-	; Дописываем неполный сектор из BUFDIR на диск (хвост заполняем нулями)
-	LHLD FBPOS
-	LXI  D, BUFDIR+0200h
-FCL_Z:	MOV  A, L
-	CMP  E
-	JNZ  FCL_Z1
+	JZ	FCL_TRN		; хвоста в BUFDIR нет
+	; Добиваем остаток BUFDIR до 512 байт нулями (через ZEROMEM)
+	LHLD	FBPOS
+	XCHG			; DE = FBPOS
+	LXI  H, BUFDIR+01FFh	; последний байт буфера
+	MOV  A, L
+	SUB  E
+	MOV  C, A
 	MOV  A, H
-	CMP  D
-	JZ   FCL_W
-FCL_Z1:	MVI  M, 0
-	INX  H
-	JMP  FCL_Z
-FCL_W:	LXI  H, BUFDIR
-	CALL WR_SEC		; сбрасываем последний сектор файла
+	SBB  D
+	MOV  B, A		; BC = 511 - (FBPOS - BUFDIR) = (сколько занулить - 1)
+	XCHG			; HL = FBPOS
+	CALL	ZEROMEM		; обнуляем хвост BUFDIR до конца сектора
+	LXI  H, BUFDIR
+	CALL	WR_SEC		; дописываем последний неполный сектор
 	RC
 	LXI  H, 0
-	SHLD FBLEN
+	SHLD	FBLEN
 
-FCL_FAT:LDA  BUFCHG
+	; Обрезаем лишние кластеры, если новый размер (FPOSR) меньше старого
+FCL_TRN:LXI  D, FPOSR
+	LXI  H, FLEN
+	CALL	COPY4		; FLEN = FPOSR (новый итоговый размер файла)
+	LHLD	CURCLS
+	MOV  A, H
+	ORA  L
+	JZ	FCL_ZR0		; FPOSR == 0 -> освобождаем всю цепочку с первого кластера
+	LHLD	BNEXT
+	MOV  A, H
+	ORA  L
+	JZ	FCL_FAT		; хвоста старых кластеров нет -> сразу сбрасываем FAT
+	LHLD	CURCLS
+	XCHG			; DE = последний актуальный кластер
+	LXI  H, 0FFFFh		; помечаем его как конец цепочки
+FCL_FR1:CALL	FAT_SET		; записываем HL в FAT[DE], в DE получаем старый следующий кластер
+	RC
+	JZ	FCL_FAT		; дошли до конца старой цепочки (>= FFF8h)
+	LXI  H, 0		; остальные старые кластеры освобождаем (0000h)
+	JMP	FCL_FR1
+;
+FCL_ZR0:LHLD	FSTCLS		; файл обрезан до 0 байт: освобождаем всю старую цепочку
+	MOV  A, H
+	ORA  L
+	JZ	FCL_FAT		; файл и так был пуст
+	XCHG			; DE = первый кластер файла
+	LXI  H, 0
+	JMP	FCL_FR1
+;
+FCL_FAT:LDA	BUFCHG
 	ORA  A
-	CNZ  SAVBUF		; сбрасываем изменённый буфер FAT и все его копии на диск
+	CNZ	SAVBUF
 	RC
-	; Обновляем запись файла в каталоге (размер FLEN:FLENH и первый кластер)
 	LXI  H, DIRSEC
-	CALL LDSEC0		; [C][DE] = сектор директории
+	CALL	LDSEC0
 	LXI  H, BUFDIR
-	MVI  B, 00h		; читаем сектор директории в BUFDIR
-	CALL L_RWHD
+	MVI  B, 00h
+	CALL	L_RWHD
 	RC
-	LDA  DIRREC
+	LDA	DIRREC
 	DCR  A
 	ANI  0Fh
 	MOV  L, A
-	CALL FSNFP		; HL = адрес 32-байтной записи файла в BUFDIR
+	CALL	FSNFP		; HL = адрес 32-байтной записи файла в BUFDIR
 	PUSH H
 	LXI  D, 26		; смещение FstClusLO
 	DAD  D
-	MOV  A, M
+	LXI  B, FLEN		; проверяем 4 байта FLEN..FLENH на ноль
+	LDAX B
+	INX  B
+	MOV  E, A
+	LDAX B
+	ORA  E
+	INX  B
+	MOV  E, A
+	LDAX B
+	ORA  E
+	INX  B
+	MOV  E, A
+	LDAX B
+	ORA  E
+	JNZ	FCL_NZ		; размер > 0
+	MOV  M, A		; размер == 0 -> обнуляем FstClusLO
+	INX  H
+	MOV  M, A
+	JMP	FCL_SZ
+;
+FCL_NZ:	MOV  A, M
 	INX  H
 	ORA  M			; первый кластер в каталоге == 0?
-	JNZ  FCL_SZ		; уже был задан -> не трогаем
-	DCX  H
-	LDA  FAT_NXT		; записываем выделенный первый кластер файла
-	MOV  M, A
-	INX  H
-	LDA  FAT_NXT+1
-	MOV  M, A
+	JNZ	FCL_SZ		; уже задан -> не трогаем
+	DCX  H			; HL = приёмник (FstClusLO в BUFDIR)
+	LXI  D, FSTCLS		; DE = источник (первый кластер)
+	LXI  B, 2
+	CALL	COPY
 FCL_SZ:	POP  H
 	LXI  D, 28		; смещение FileSize (4 байта)
-	DAD  D
-	XCHG			; DE = приёмник в BUFDIR
-	LXI  H, FLEN		; HL = источник (FLEN:FLENH)
-	XCHG
-	CALL COPY4		; записываем 32-битный размер файла
+	DAD  D			; HL = приёмник в BUFDIR
+	LXI  D, FLEN		; DE = источник (FLEN:FLENH)
+	CALL	COPY4
 	LXI  H, DIRSEC
-	CALL LDSEC0
+	CALL	LDSEC0
 	LXI  H, BUFDIR
-	MVI  B, 0FFh		; записываем обновлённый сектор директории на диск
-	JMP  L_RWHD
+	MVI  B, 0FFh
+	JMP	L_RWHD
+;
+ZEROMEM:MVI  M, 0
+	MOV  E, L
+	MOV  D, H
+	INX  H
+	JMP  COPY
 ;
