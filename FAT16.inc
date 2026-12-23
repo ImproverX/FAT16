@@ -1820,11 +1820,15 @@ F_REN:	LDA	FATTR
 	INX  H
 	MVI  A, 3
 	CALL	L_NFCP
-	MVI  M, 0		; терминатор строки FNAMES
 	XRA  A			; C=0 (успех)
+	MOV  M, A		; терминатор строки FNAMES
 	STA	BLKLEN		; сбрасываем счётчик секторов в кластере
-	STA	FBLEN		; сбрасываем кэш чтения в BUFDIR
-	STA	FBLEN+1
+	LHLD	FSTCLS		; восстанавливаем BNEXT на первый кластер файла!
+	SHLD	BNEXT
+	LXI  H, 0
+	SHLD	FBLEN		; сбрасываем буфер BUFDIR
+	SHLD	FPOSR		; сбрасываем позицию чтения в 0
+	SHLD	FPOSR+2
 	RET
 ;
 ;-------------------------------------
