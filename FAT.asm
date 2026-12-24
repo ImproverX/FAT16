@@ -25,44 +25,36 @@ MAIN:	LXI  D, PROMPT	;***
 	PUSH D
 M1:	INR  E
 M3:	PUSH D
-	MVI  C, 001h
-	CALL    00005h	; ввод символа с ожиданием
+	CALL	KBDIN		; ввод символа без эха (через BDOS 06h)
 	POP  D
 	CPI  00Dh	; <ВК>
 	JZ	M2
 	CPI  00Ah	; <ПС>
 	JZ	M2
-	CPI  00Ch	; <влево-вверх>
-	JZ	M3
-	CPI  01Fh	; <СТР>
-	JZ	M3
-	CPI  01Bh	; <АР2>
-	JZ	M3
-	CPI  009h	; <ТАБ>
-	JZ	M3
-	CPI  004h	; <F1>..<F4>
-	JC	M3
-;	JZ	MAIN	; <F5> -- не работает
 	CPI  07Fh	; <ЗБ>
 	JZ	M4
+	CPI  020h		; отсекаем все управляющие символы < 20h (F1..F4, стрелки, ТАБ, АР2)
+	JC	M3
+	MOV  B, A		; сохраняем символ
+	MVI  A, 0FEh		; защита от переполнения буфера CMSTR (0080h..00FFh)
+	CMP  E
+	JC	M3
+	MOV  A, B
 	STAX D
+	CALL	PRINTA		; печатаем только принятый символ
 	JMP	M1	; цикл ввода команды
 ;	
-M4:	CALL	L_BKSP	; надо затереть символ ЗБ
-	MVI  A, 081h
+M4:	MVI  A, 081h
 	CMP  E
-	JNC	M3	;>> это начало строки
+	JNC	M3		; начало строки -> игнорируем ЗБ
 	DCR  E
-	CALL	L_BKSP	; надо затереть ещё символ
+	MVI  A, 008h		; влево
+	CALL	PRINTA
+	MVI  A, ' '		; затираем символ на экране
+	CALL	PRINTA
+	MVI  A, 008h		; снова влево
+	CALL	PRINTA
 	JMP	M3
-;	
-L_BKSP:	MVI  A, 008h
-	CALL	PRINTA
-	MVI  A, ' '
-	CALL	PRINTA
-	MVI  A, 008h
-	CALL	PRINTA
-	RET	
 ;
 M2:	XRA  A
 	STAX D		; запись нуля в конец
@@ -71,6 +63,7 @@ M2:	XRA  A
 	ANA  E
 	POP  D
 	STAX D		; запись длинны команды
+	STA	L_GO+1
 	PUSH D
 	LXI D,	NEWLINE
 	CALL	L_PRNT
@@ -104,8 +97,14 @@ L_LP0:	LDAX D
 	INX  H
 	MOV  H, M
 	MOV  L, A
-	LXI  D, CMSTR
-	LDAX D		; длинна КС	
+	LXI  D, CMSTR+4
+L_SKP:	LDAX D
+	CPI  ' '
+	JNZ	L_GO	; нашли первый символ параметра или 00h (конец строки)
+	INX  D
+	JMP	L_SKP
+;
+L_GO:	MVI  A, 004h	; длинна КС	
 	PCHL
 ;
 L_NXTC:	INX  H
@@ -134,34 +133,34 @@ L_HELP:	LXI  D, SHELP
 	CALL	L_PRNT
 	JMP	MAIN
 ;
-P_DIR:	CPI  004h
+P_DIR:	LDAX D		; читаем первый символ параметра (00h если параметров нет)
+	ORA  A
+	JNZ	C_DIR	; DE указывает на маску
 	LXI  D, ALLFILS
-	JC	L_D1	; нет параметров
-	LXI  D, CMSTR+5
-L_D1:	CALL    C_DIR	; команда DIR *
+	JMP	C_DIR
+;
+P_CD:	LDAX D		; читаем первый символ параметра
+	ORA  A
+	JZ	L_ERRF	; параметров нет -> ошибка
+	CALL	FS_CHDIR; DE указывает на путь
+	JC	L_ERRF
 	RET
 ;
-P_CD:	CPI  004h
-	JC	L_ERRF	; нет параметров
-	LXI  D, CMSTR+4
-	CALL    FS_CHDIR	; CD <DIR>
-	JC	L_ERRF	; ошибка CD
-	RET
-;
-P_RUN:	SUI  004h
-	JC	L_ERRF	; нет параметров
-	MOV  C, A
-	LXI  D, CMSTR+5
+P_RUN:	LDAX D
+	ORA  A
+	JZ	L_ERRF	; нет параметров
 	LXI  H, BUFF
 	PUSH H		; сохраняем ссылку на ИФ
 L_RN0:	LDAX D
-	MOV  M, A
+	ORA  A
+	JZ	L_RN1	; до конца строки (00h)
 	CPI  ' '
-	JZ	L_RN1	; до пробела
+	JZ	L_RN1	; или до пробела
+	MOV  M, A
 	INX  H
 	INX  D
-	DCR  C
-	JNZ	L_RN0	; переносим имя запускаемого файла в BUFF
+	JMP	L_RN0	; переносим имя запускаемого файла в BUFF
+;
 L_RN1:	MVI  M, 0	; добавляем ноль в конце имени
 	LXI  H, CMSTR
 	PUSH H
@@ -200,18 +199,28 @@ L_RN4:	MOV  A, M
 L_RN5:	INX  H
 	MOV  A, M
 	CPI  '0'
-	JZ	L_RN6
-	INR  E		; E = 1 (rom/com)
+	JNZ	L_RN51
+	MOV  A, D	; встречен '0'
+	ORA  A
+	JNZ	L_ERRF	; если D != 0 (была 'C' -> ".C0M") -> ошибка
+	JMP	L_RN6
+;
+L_RN51:	INR  E		; E = 1 (rom/com, старт с 0100h)
 	CPI  'O'
 	JNZ	L_ERRF	; не ROM и не COM файл
 L_RN6:	INX  H
 	MOV  A, M
 	CPI  'M'
 	JNZ	L_ERRF	; не ROM и не COM файл
+	INX  H		; проверяем, что после 'M' строка закончилась (00h)
+	MOV  A, M
+	ORA  A
+	JNZ	L_ERRF
 L_RN8:	MOV  A, E	
 	STA	MVR2+2	; адрес запуска в MOVER = 0000h/0100h
 	STA	LxR5+2	; адрес загрузки = 0000h/0100h
 	PUSH D
+	MOV  B, D	; передаём признак типа (1=COM, 0=ROM/R0M) в B
 	LXI  D, BUFF
 	CALL	L_FLD	; загрузка файла в буфер
 	POP  B
@@ -242,9 +251,9 @@ L_R1:	LDAX D
 	JNZ	L_R1	; копирование ПП перемещения
 LxR5:	LXI  D, 0100h	; куда перемещать
 	POP  H		; = FLEN
-;	XCHG
-	DAD  D
 	XCHG
+;	DAD  D
+;	XCHG
 	INX  D
 	XRA  A		; сброс признака С
 	MOV  A, D
@@ -326,6 +335,7 @@ CPY01:	LHLD	FLENH
 	LDA	FLEN
 	CPI  0C0h
 	JNC	CPY05	; большой файл (>= 48кБ) -- пропускаем
+	LHLD	FLEN
 	CALL	L_FLDN	; загрузка файла в буфер
 	JC	CPY06	; ошибка загрузки
 	PUSH D		; = FLEN
@@ -474,14 +484,23 @@ L_ERRF:	LXI  D, ERROR
 	INR  A		; снятие признака Z
 	RET
 ;
-L_FLD:	CALL	F_OPEN	; открываем файл из DE 	<< загрузка файла в память //LXI  D, RFILE
+L_FLD:	PUSH B
+	CALL	F_OPEN	; открываем файл из DE 	<< загрузка файла в память //LXI  D, RFILE
+	POP  B
 	JC	L_FLNO	; файл не найден
 	LHLD	FLENH
 	MOV  A, H
 	ORA  L
-	JNZ	L_FLBG	; большой файл
-L_FLDN:	LHLD	FLEN
-	PUSH H
+	JNZ	L_FLBG	; >64Кб -- сразу большой файл
+	MOV  A, B	; проверка размера:  COM <= 32к-1 (7FFFh), ROM/R0M <= 56к-1 (0DFFFh)
+	ORA  A		; com?
+	MVI  A, 0DFh
+	JZ	L_FLD0	; rom/r0m -> 56к-1
+	MVI  A, 07Fh	; com -> 32к-1
+L_FLD0:	LHLD	FLEN	; 16-битная длина
+	CMP  H
+	JC	L_FLBG	; >= лимита -- большой файл
+L_FLDN:	PUSH H
 	PUSH H
 	POP  B		; размер файла
 	LXI  H, BufLD	; куда грузить
@@ -634,75 +653,94 @@ CPE1:	MOV  A, M
 ; содержимое директории
 ; вход: DE -- ссылка на строку с маской файлов
 ;
-C_DIR:	CALL   FS_FNDF	; поиск первого файла
-	JC     C_DIRNO	; нет файлов ->>
-C_DIR1:	PUSH D		; сохр. ссылку на маску файлов
-	PUSH H
-	;CALL   INKEY	; опрос нажатия кнопок 
-	;CPI 0FFH	; приостановка вывода списка файлов если есть нажатие любой кнопки
-	;JNZ $-5
-	LXI  B, 11
-	DAD  B
-	MOV  A, M	; A = data(adr(HL+0Bh))
-	POP  H
-	ANI  8		; 0000 1000
-	JNZ	C_DIR2	; -> признак длинного имени файла, пропускаем
+C_DIR:	LXI  H, 01804h		; H = 24 (D_CNTR, счётчик строк до паузы), L = 4 (D_CNTC, счётчик записей в строке)
+	SHLD	D_CNTC
+	CALL	FS_FNDF		; поиск первого файла
+	JC	C_DIRNO		; нет файлов ->>
+C_DIR1:	PUSH D			; сохр. ссылку на маску файлов
 	MVI  B, 8
-	CALL	PRINTN	; печатать 8 символов из adr(HL)
+	CALL	PRINTN		; имя (8 символов с паддингом)
 	MVI  A, ' '
-	CALL	PRINTA	; >>>>
+	CALL	PRINTA
 	MVI  B, 3
-	CALL	PRINTN	; печатать 3 символа из adr(HL)
+	CALL	PRINTN		; расширение (3 символа с паддингом)
 	MVI  A, ' '
-	CALL	PRINTA	; >>>>
-	mov  A, M	; читаем следующий байт после имени файла (=20h)
-	ani  010H
-	jz	C_DIR11	; >> не директория
-	LXI  D, SDIR	;_DIR
-C_DIR5:	CALL	L_PRNT
-	JMP	C_DIR12
-;
-C_DIR11:LXI  B, 00014h	;00012h
+	CALL	PRINTA
+	MOV  A, M		; атрибут (HL = запись+11)
+	ANI  010h		; каталог?
+	LXI  D, SDIR		; LXI флаги не трогает
+	JNZ	C_DIR5		; >>> каталог: печатаем "<DIR>"
+	LXI  B, 00014h		; HL = запись+11 -> запись+31 (старший байт размера)
 	DAD  B
-	XRA  A
-	CMP  M
-	JNZ	C_DIR4	; файл больше 64к
+	XRA  A			; CY=0
+	CMP  M			; байт 31
+	JNZ	C_DIR4		; файл больше 64к
 	DCX  H
-	CMP  M
-	JNZ	C_DIR4	; файл больше 64к
+	CMP  M			; байт 30
+	JNZ	C_DIR4		; файл больше 64к
 	DCX  H
-	mov A,M
-	call   PRHEX	; >>>>
-	dcx H
-	mov A,M
-	call   PRHEX	; >>>>
-C_DIR12:LXI D,	SEPAR
-	LDA	D_CNTC
+	MOV  A, M		; байт 29
+	CALL	PRHEX
+	DCX  H
+	MOV  A, M		; байт 28
+	CALL	PRHEX
+C_DIR12:LDA	D_CNTC
 	DCR  A
-	JNZ	C_DIR3
-	LXI  D,	NEWLINE
-	MVI  A, 004h
-C_DIR3:	STA	D_CNTC
-	CALL	L_PRNT
-C_DIR2:	POP  D		; маска, = ALLFILS
-	CALL   FS_FNDN	; поиск следующего файла
-	JNC    C_DIR1
-	LDA	D_CNTC
-	CPI  004h
-	RZ
-	LXI  D,	NEWLINE
-	CALL	L_PRNT
-	MVI  A, 004h
 	STA	D_CNTC
+	JNZ	C_SEP2		; строка не закрыта -- разделитель
+	CALL	C_NL		; закрыли строку из 4: NEWLINE, D_CNTC=4
+	POP  D			; маска
+	CALL	FS_FNDN		; есть ли ещё файлы?
+	JNC	C_DIRNL		; есть -> пауза (если 24-я строка) и далее
+	RET			; каталог исчерпан -- выход БЕЗ паузы
+;
+C_DIRNL:PUSH H			; HL = адрес найденной записи -- сохраняем на время паузы
+	LDA	D_CNTR
+	DCR  A
+	STA	D_CNTR
+	JNZ	C_DIRNR		; 24 строки не набралось -- без паузы
+	PUSH D			; сохраняем маску поиска DE, т.к. BDOS 00005h в KBDIN её портит!
+	CALL	KBDIN		; пауза: ждать любую клавишу
+	POP  D			; восстанавливаем маску поиска DE
+	MVI  A, 24
+	STA	D_CNTR		; очередные 24 строки
+C_DIRNR:POP  H			; адрес записи следующего файла
+	JMP	C_DIR1		; C_DIR1 сам сделает PUSH D
+;
+C_SEP2:	LXI  D, SEPAR
+	CALL	L_PRNT
+	POP  D			; маска
+	CALL	FS_FNDN		; поиск следующего файла
+	JNC	C_DIR1		; HL = адрес следующей записи
+	CALL	C_NL		; неполная последняя строка -- закрыть БЕЗ паузы
+	RET
+;
+C_NL:	LXI  D, NEWLINE
+	CALL	L_PRNT
+	MVI  A, 4
+	STA	D_CNTC		; строка закрыта
 	RET
 ;
 C_DIR4:	LXI  D, MORE64K
-	JMP	C_DIR5
+C_DIR5:	CALL	L_PRNT		; "<DIR>" или ">64K"
+	JMP	C_DIR12
 ;
-C_DIRNO:LXI D,NOFILES
-	JMP    L_PRNT
+C_DIRNO:LXI  D, NOFILES
+	JMP	L_PRNT
 ;
 D_CNTC:	.DB 004h		; счётчик файлов в строке
+D_CNTR:	.DB 018h		; счётчик строк до паузы (24)
+;
+; ====================================================
+; Ожидание нажатия любой клавиши (без эха на экран)
+; Выход: A = код нажатой клавиши
+; ====================================================
+KBDIN:	MVI  C, 006h	; прямой консольный ввод/вывод (Direct Console I/O)
+	MVI  E, 0FFh	; режим опроса клавиатуры (без вывода символа на экран)
+	CALL	00005h	; вызов BDOS
+	ORA  A		; A == 0, если клавиша ещё не нажата
+	JZ	KBDIN	; ждём нажатия
+	RET		; в A -- ASCII-код нажатой клавиши
 ;
 ;------------------------------------------------------------------
 PRN_NF:	LXI  B, 00820h	;MVI  B, 8
@@ -771,7 +809,7 @@ ALLFILS:.DB "*.*",0
 ;
 ABOUT:	.DB 01Bh, 05Bh
 	.DB " FAT16 для МДОС/РДС Вектор-06ц"
-	.DB ", версия 0.3 (c)Improver,2026"
+	.DB ", версия 0.4 (c)Improver,2026"
 	.DB 0Dh, 0Ah, 0Ah, "$"
 PROMPT:	.DB 0DH,0AH,"FAT:$"
 SDIR:	.DB " DIR$"
@@ -811,7 +849,7 @@ SHELP:	.DB "Список доступных команд:", 0DH,0AH
 	.DB "EXIT - выход в ОС", 0Dh,0Ah,"$"
 UNDERC:	.DB "Функция в разработке", 0Dh,0Ah,"$"
 ;
-BUF:	.EQU	(((($+0AA5h) / 010h) + 1) * 010h)	; буфер для FAT16
+BUF:	.EQU	(((($+0BDEh) / 010h) + 1) * 010h)	; буфер для FAT16
 #include "FAT16.inc"
 #include "IDE.inc"
 ;
@@ -819,8 +857,8 @@ BUF:	.EQU	(((($+0AA5h) / 010h) + 1) * 010h)	; буфер для FAT16
 BUFF:	.EQU	EBUF16					; БУФ -- блок управления файлом СР/М, 32-36 байт
 BufLD:	.EQU	((((BUFF + 36) / 0100h) + 1) * 0100h)	; Буфер для загрузки данных, выравнивание по 0ХХ00h
 ;
-EndProg:		; метка конца программы - определение свободного места
-;	.dw $-FS_RST	; это значение занести в "BUF:	.EQU	(((($+0XXXh)..."
+EndProg:              ; метка конца программы - определение свободного места
+;	.dw $-FS_RST
 ;	.dw BUF
 ;	.dw BufLD
 	.END
