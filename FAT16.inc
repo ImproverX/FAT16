@@ -1428,7 +1428,9 @@ FWR_BUF:LHLD	FBLEN		; Вычисляем свободное место в буф
 	POP  B			; BC = space (сколько копировать)
 	XCHG			; DE = источник
 	PUSH B			; [space]
-	CALL	COPY		; копируем; после COPY: DE = новый источник
+	MOV  A, B
+	ORA  C
+	CNZ	COPY		; копируем; после COPY: DE = новый источник
 	POP  B			; BC = space
 	CALL	ADV_POS		; FPOSR += space
 	POP  B			; BC = остаток
