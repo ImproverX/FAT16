@@ -6,12 +6,12 @@ PAR2:	.EQU	0006Ch
 	.ORG	00100H
 START:	LXI  D, ABOUT
 	CALL	L_PRNT
-	CALL    FS_RST	; сброс ФС
+	CALL	   FS_RST	; сброс ФС
 	LXI  D, ST_FAT
 	JC	L_PRNT	; >> вывод ошибки и выход
 ;
 	LXI  D, ALLFILS
-	CALL    C_DIR	; команда DIR *
+	CALL	   C_DIR	; команда DIR *
 ;
 ; ===== основной цикл =====
 ;
@@ -308,161 +308,337 @@ MVR1:	LXI  SP, 0000h
 	EI
 MVR2:	JMP	0100h
 ;	
-P_COPY:	CPI  004h
-	JC	L_ERRF	; нет параметров
-	MOV  E, A
-	MVI  D, 0
-	LXI  H, CMSTR+2
-	DAD  D
-	MOV  M, D	; добавляем ещё один ноль в конец строки параметров
+; ====================================================
+; Двустороннее поблочное копирование (порциями по 32 КБ):
+;   CP <маска_FAT> [D:][маска_CPM]    -- FAT16 -> CP/M
+;   CP <D:маска_CPM> [маска_FAT]      -- CP/M  -> FAT16
+; ====================================================
+P_COPY:	LDAX D
+	ORA  A
+	JZ	L_ERRF		; нет параметров
+	PUSH D			; сохраняем начало 1-го параметра
 	XRA  A
-	STA	CPCNT+1	; счётчик файлов =0
-	LXI  H, CMSTR+3
+	STA	CPCNT+1		; счётчик файлов = 0
+	XCHG			; HL = начало 1-го параметра
 	LXI  D, PAR1
-	CALL	CPAR	; разбор параметра 1
+	CALL	CPAR
+	JNZ	CPY_ER0		; ошибка диска в 1-м параметре
 	LXI  D, PAR2
-	CALL	CPAR	; разбор параметра 2
-	LDA	PAR1	; применение параметров
-	ANA  A
-	JNZ	Z_UNC	; это копирование с диска --> в разработке
-	LXI  D, CMSTR+4	; копирование из ФАТ
-	CALL	F_OPEN	; открываем файл из DE 	<< загрузка файла в память //LXI  D, RFILE
-	JC	CPY04	;L_ERRF	; файл не найден
-CPY01:	LHLD	FLENH
-	MOV  A, H
-	ORA  L
-	JNZ	CPY05	; большой файл (> 64кБ) -- пропускаем
-	LDA	FLEN
-	CPI  0C0h
-	JNC	CPY05	; большой файл (>= 48кБ) -- пропускаем
-	LHLD	FLEN
-	CALL	L_FLDN	; загрузка файла в буфер
-	JC	CPY06	; ошибка загрузки
-	PUSH D		; = FLEN
-	LXI  H, FNAME
-	PUSH H
-	CALL	PRN_NF	; печатать имя файла из adr(HL)
-	POP  H
-	LXI  D, BUFF+1	;PAR1+1
-	MVI  C, 11
-CPY02:	MOV  A, M
-	STAX D
+	CALL	CPAR
+	JNZ	CPY_ER0		; ошибка диска во 2-м параметре
+	POP  H			; HL = начало 1-го параметра
+	LDA	PAR1
+	ORA  A
+	JNZ	CPM2FAT		; PAR1[0] != 0 -> CP/M -> FAT16
+	; --- ВЕТКА 1: FAT16 -> CP/M ---
+	SHLD	CPY_MSK+1	; запоминаем адрес маски источника
+CPY_TR:	MOV  A, M
+	ORA  A
+	JZ	CPY_TR1
+	CPI  ' '
+	JZ	CPY_TR0
 	INX  H
-	INX  D
-	DCR  C
-	JNZ	CPY02	; переносим ИФ источника в БУФ
-	POP  D	
-	MOV  A, E	; FLEN/128
+	JMP	CPY_TR
+CPY_TR0:MVI  M, 0		; обрезаем маску источника нулём по пробелу
+CPY_TR1:CALL	CPY_MSK
+	CALL	F_OPEN
+	JC	CPY04
+CPY01:	LXI  H, FNAME
+	CALL	CPY_FCB		; печать "SRC -> D:DST...", сборка FCB в BUFF
+	MVI  C, 19
+	CALL	BDOS_BF		; удалить старый файл CP/M
+	MVI  C, 22
+	CALL	BDOS_BF		; создать новый файл CP/M
+	INR  A
+	JZ	SAVEER		; каталог CP/M полон
+F2C_LP:	LXI  H, BufLD
+	LXI  B, 08000h		; порция 32 КБ
+	CALL	F_READ
+	JC	F2C_RDE
+	LXI  B, BufLD
+	MOV  A, L
+	SUB  C
+	MOV  E, A
+	MOV  A, H
+	SBB  B
+	MOV  D, A		; DE = прочитано байт (0..32768)
+	ORA  E
+	JZ	F2C_EOF		; конец файла
+	MOV  A, L
+	ANI  07Fh
+	JZ	F2C_ALN
+F2C_PAD:MVI  M, 01Ah		; добивка хвоста 128-байтного сектора CP/M
+	INX  H
+	MOV  A, L
+	ANI  07Fh
+	JNZ	F2C_PAD
+F2C_ALN:LXI  H, 127
+	DAD  D
+	MOV  A, L
 	RAL
-	MOV  A, D
+	MOV  A, H
 	RAL
 	MOV  L, A
 	MVI  A, 0
 	RAL
-	MOV  H, A
-	MOV  A, E
-	ANI  07Fh
-	JZ	CPY03	; корректировка на неполный сектор
-	INX  H
-CPY03:	SHLD	WSECT+1	; количество секторов CP/M
-	LXI  H,	PAR2
-	LXI  D,	BUFF
+	MOV  B, A
+	MOV  C, L		; BC = (DE + 127) / 128 записей CP/M
+	LXI  D, BufLD
+F2C_WR:	PUSH B
 	PUSH D
-	MVI  B, 12	; счётчик
-SAVE10:	MOV  A, M
-	CPI  '?'
-	JZ	SAVE11	; кроме вопросов
-	STAX D
-SAVE11:	INX  H
-	INX  D
-	DCR  B
-	JNZ	SAVE10	; накладываем ИФ назначения на БУФ
-	XCHG
-	MVI  B, 36-12	; счётчик
-SAVE12:	MVI  M, 0
-	INX  H
-	DCR  B
-	JNZ	SAVE12	; очистка памяти далее
-	LXI  D, ARROW
-	CALL	L_PRNT	; стрелка
-	POP  H
-	PUSH H		;LXI  H, BUFF	;BUFF+1	;PAR1+1
-	MOV  A, M
-	INX  H
-	ORA  A
-	JZ	SAVE13
-	ADI  040h
-	CALL PRINTA
-	MVI  A, ':'	
-	CALL PRINTA
-SAVE13:	CALL	PRN_NF	; печатать имени файла назначения из adr(HL)
-	LXI  D, DOT3
-	CALL	L_PRNT	; три точки
-	POP  D
-	PUSH D		; БУФ
-	MVI  C, 19
-	CALL	5	; удалить файл (если был)
-	POP  D		; БУФ
-	MVI  C, 22
-	CALL	5	; создать файл
-	LXI  H, BufLD	; DMA -- откуда брать данные
-WSECT:	LXI  B, 00000h	; количество секторов CP/M
-	XCHG
-SAVE14:	PUSH B
-	PUSH D		; BufLD
-	MVI  C, 1AH	; установить DMA
+	MVI  C, 01Ah		; Set DMA = DE
 	CALL	5
-	LXI  D, BUFF	;PAR1
-	MVI  C, 21
-	CALL	5	; писать в файл
+	MVI  C, 21		; Write Sequential
+	CALL	BDOS_BF
 	POP  D
 	POP  B
 	ORA  A
-	JNZ	SAVEER	; ошибка записи
+	JNZ	SAVEER
 	LXI  H, 128
 	DAD  D
-	XCHG		; DE = BufLD++
-	DCX  B		; количество секторов -1
+	XCHG
+	DCX  B
 	MOV  A, B
 	ORA  C
-	JNZ	SAVE14
-	LXI  D, BUFF	;PAR1
-	MVI  C, 16
-	CALL	5	; закрыть файл
-	LXI  D, OK
+	JNZ	F2C_WR
+	JMP	F2C_LP
+;
+F2C_EOF:MVI  C, 16		; Close File CP/M
+	CALL	BDOS_BF
+	CALL	CPY_OK
+CPY05:	CALL	CPY_MSK
+	CALL	F_OPNN
+	JNC	CPY01
+CPY04:	LXI  D, CPDONE		; "Скопировано файлов:"
 	CALL	L_PRNT
-	LXI  H,	CPCNT+1
-	INR  M		; счётчик файлов +1
-CPY05:	LXI  D, CMSTR+4	; маска файла
-	CALL	F_OPNN	; поиск и открытие следующего файла
-	JNC	CPY01	; повтор
-CPY04:	LXI  D, CPDONE	; файл не найден >>> копирование завершено
-	CALL	L_PRNT
-CPCNT:	MVI  A, 0
+CPCNT:	MVI  A, 0		; ещё один счётчик файлов
 	DAA
-	CALL	PRHEX	; выводим количество скопированных файлов
+	JMP	PRHEX		; вывод количества
+;
+CPY_MSK:LXI  D, 0000h
 	RET
 ;
-CPY06:	LXI  D, ERROR
-	CALL	L_PRNT	; ошибка загрузки
-	JMP	CPY05
-
-SAVEER:	CPI  2		; нет места
+CPY_ER0:POP  D
+	JMP	L_ERRF
+;
+F2C_RDE:LXI  D, ERROR
+	CALL	L_PRNT
+	MVI  C, 16
+	CALL	BDOS_BF
+	MVI  C, 19	; удаление ошибочного файла
+	CALL	BDOS_BF
+	LXI  D, NEWLINE
+	CALL	L_PRNT
+	JMP	CPY04
+;
+SAVEER:	CPI  2
 	JNZ	SAVE15
 	LXI  D, NOROOM
 	CALL	L_PRNT
 SAVE15:	LXI  D, ERROR
 	CALL	L_PRNT
-	LXI D,	NEWLINE
+	LXI  D, NEWLINE
 	CALL	L_PRNT
-	LXI  D, BUFF	;PAR1
 	MVI  C, 16
-	PUSH D
-	CALL	5	; закрыть файл
-	POP  D
+	CALL	BDOS_BF
 	MVI  C, 19
-	CALL	5	; удалить файл
+	CALL	BDOS_BF
 	JMP	CPY04
+;
+	; --- ВЕТКА 2: CP/M -> FAT16 ---
+CPM2FAT:LDA	PAR2
+	ORA  A
+	JNZ	Z_UNC		; CP/M -> CP/M в разработке
+	LXI  D, BUFDIR		; временный DMA (128 байт) для Search First / Next
+	CALL	SET_DMA
+	LXI  H, BufLD		; сюда складываем список найденных имён (по 11 байт)
+	SHLD	C2F_PTR+1
+	XRA  A
+	STA	C2F_CNT+1
+;	LXI  H, PAR1+12
+;	LXI  B, 36-12
+;	CALL	ZEROMEM		; обнуляем EX, S1, S2, RC в FCB поиска перед Search First
+	LXI  D, PAR1
+	MVI  C, 17		; Search First
+	CALL	5
+C2F_SL:	CPI  0FFh
+	JZ	C2F_GO
+	ADD  A			; *32 -> смещение записи в BUFDIR
+	ADD  A
+	ADD  A
+	ADD  A
+	ADD  A
+	MOV  E, A
+	MVI  D, 0
+	LXI  H, BUFDIR+1
+	DAD  D
+	XCHG			; DE = найденное имя (11 байт)
+	LHLD	C2F_PTR+1
+	MVI  C, 11
+C2F_CP:	LDAX D
+	ANI  07Fh		; сброс атрибутных битов CP/M (R/O, SYS)
+	MOV  M, A
+	INX  D
+	INX  H
+	DCR  C
+	JNZ	C2F_CP
+	SHLD	C2F_PTR+1
+	LXI  H, C2F_CNT+1
+	INR  M
+	JZ	C2F_GO
+	LXI  D, PAR1
+	MVI  C, 18		; Search Next
+	CALL	5
+	JMP	C2F_SL
+;
+C2F_GO:	LHLD	C2F_PTR+1	; конец списка имён = базовый адрес буфера данных
+	SHLD	C2F_BLK+1	; подставляем адрес прямо в LXI D в начале C2F_BLK
+	SHLD	C2F_WRB+1	; подставляем адрес прямо в LXI H в начале C2F_WRB
+	LXI  H, BufLD		; возвращаем указатель чтения списка на начало BufLD!
+	SHLD	C2F_PTR+1
+C2F_CNT:MVI  A, 0
+	ORA  A
+	JZ	CPY04		; файлов не найдено
+C2F_FL:
+C2F_PTR:LXI  H, BufLD		; HL = текущее 11-байтное имя в списке
+	PUSH H
+	CALL	CPY_FCB		; печать "SRC -> DST...", сборка имени назначения в BUFF+1
+	; Формируем ASCIIZ "8.3" из BUFF+1 в FNAMES
+	LXI  B, BUFF+1
+	LXI  D, FNAME
+	LXI  H, FNAMES
+	MVI  A, 8
+	CALL	L_NFCP
+	MVI  M, '.'
+	INX  H
+	MVI  A, 3
+	CALL	L_NFCP
+	MVI  M, 0
+	; Настраиваем FCB в BUFF на чтение исходного файла CP/M
+	LDA	PAR1
+	STA	BUFF		; диск источника CP/M
+	POP  D			; DE = текущее 11-байтное имя в списке
+	LXI  H, BUFF+1
+	LXI  B, 11
+	CALL	COPY		; копируем имя источника в BUFF+1
+	XCHG			; HL = следующее имя в списке
+	SHLD	C2F_PTR+1
+	LXI  H, BUFF+12
+	LXI  B, 36-12
+	CALL	ZEROMEM		; очищаем хвост FCB (используем ZEROMEM из FAT16.inc)
+	MVI  C, 15		; Open File CP/M
+	CALL	BDOS_BF
+	INR  A
+	JZ	C2F_NX
+	XRA  A
+	STA	BUFF+32		; обнуляем Current Record (CR) после Open File
+	LXI  D, FNAMES
+	CALL	F_DEL		; удаляем старый файл на FAT16, если был
+	LXI  D, FNAMES
+	CALL	F_CREATE	; создаём и открываем новый файл на FAT16
+	JC	C2F_ER
+	; --- Блочное чтение до 32 КБ (256 секторов CP/M) и сброс в FAT16 ---
+C2F_BLK:LXI  D, BufLD		; сюда запишется реальный базовый адрес буфера
+	LXI  B, 256		; порция до 256 секторов CP/M (32 КБ)
+C2F_RD:	PUSH B
+	PUSH D
+	CALL	SET_DMA		; Set DMA = DE
+	MVI  C, 20		; Read Sequential CP/M
+	CALL	BDOS_BF
+	POP  D
+	POP  B
+	ORA  A
+	JZ	C2F_NXT		; A == 0 -> сектор прочитан успешно
+	DCR  A
+	JNZ	C2F_ER		; A >= 2 -> ошибка чтения CP/M
+	CALL	C2F_WRB		; A == 1 (EOF) -> записываем прочитанный остаток в FAT16
+	JC	C2F_ER
+	CALL	F_CLOSE		; закрываем файл на FAT16
+	JC	C2F_ER
+	MVI  C, 16		; закрываем файл CP/M
+	CALL	BDOS_BF
+	CALL	CPY_OK
+C2F_NX:	LXI  H, C2F_CNT+1
+	DCR  M
+	JNZ	C2F_FL
+	JMP	CPY04
+;
+C2F_NXT:LXI  H, 128
+	DAD  D
+	XCHG			; DE += 128
+	DCX  B
+	MOV  A, B
+	ORA  C
+	JNZ	C2F_RD		; продолжаем читать до 256 секторов
+	CALL	C2F_WRB		; буфер 32 КБ полон -> сбрасываем в FAT16
+	JNC	C2F_BLK		; и читаем следующую порцию 32 КБ
+C2F_ER:	CALL	F_CLOSE
+	LXI  D, FNAMES
+	CALL	F_DEL		; удаляем недописанный файл с FAT16
+	MVI  C, 16
+	CALL	BDOS_BF
+	LXI  D, ERROR
+	CALL	L_PRNT
+	JMP	CPY04
+;
+	; --- Вспомогательные подпрограммы CPM2FAT ---
+C2F_WRB:LXI  H, BufLD		; сюда запишется тот же базовый адрес
+	MOV  A, E
+	SUB  L
+	MOV  C, A
+	MOV  A, D
+	SBB  H
+	MOV  B, A		; BC = количество прочитанных байт (0..32768)
+	JMP	F_WRITE		; при BC == 0 F_WRITE сразу вернёт C=0
+;
+SET_DMA:MVI  C, 01Ah		; установка DMA = DE
+	JMP	5
+;
+; --- Вспомогательные подпрограммы P_COPY ---
+BDOS_BF:LXI  D, BUFF		; вызов BDOS функции C с FCB в BUFF
+	JMP	5
+;
+CPY_OK:	LXI  D, OK		; печать " OK" и инкремент счётчика файлов
+	CALL	L_PRNT
+	LXI  H, CPCNT+1
+	INR  M
+	RET
+;
+; Печать "HL -> D:DST..." и сборка FCB назначения в BUFF (HL = 11 байт имени источника)
+CPY_FCB:PUSH H
+	CALL	PRN_NF		; печатаем имя источника
+	POP  D			; DE = имя источника (11 байт)
+	LXI  H, BUFF+1
+	LXI  B, 11
+	CALL	COPY		; копируем в BUFF+1
+	LXI  H, PAR2
+	LXI  D, BUFF
+	MVI  B, 12
+CF_LP1:	MOV  A, M
+	CPI  '?'
+	JZ	CF_SK1
+	STAX D			; накладываем PAR2 поверх BUFF
+CF_SK1:	INX  H
+	INX  D
+	DCR  B
+	JNZ	CF_LP1
+	XCHG			; HL = BUFF+12
+	LXI  B, 36-12
+	CALL	ZEROMEM		; чистим хвост FCB (используем ZEROMEM из FAT16.inc)
+	LXI  D, ARROW
+	CALL	L_PRNT
+	LXI  H, BUFF
+	MOV  A, M
+	INX  H
+	ORA  A
+	JZ	CF_ND
+	ADI  040h
+	CALL	PRINTA
+	MVI  A, ':'
+	CALL	PRINTA
+CF_ND:	CALL	PRN_NF		; печатаем имя назначения
+	LXI  D, DOT3
+	JMP	L_PRNT
 ;
 P_DEL:
 P_ERA:
@@ -504,11 +680,12 @@ L_FLDN:	PUSH H
 	PUSH H
 	POP  B		; размер файла
 	LXI  H, BufLD	; куда грузить
-;	PUSH H
 	CALL	F_READ	; читаем файл в память
-;	POP  H		; = BufLD
 	POP  D		; DE = FLEN
-;	DAD  D
+	RC		; если F_READ вернула ошибку диска -> выход с C=1
+	MOV  A, L
+	ORA  A		; проверяем: L уже равен 00h (размер файла кратен 256)?
+	RZ		; да -> хвост добивать не нужно, L уже 00h!
 	MVI  A, 01Ah
 L_FL0:	MOV  M, A
 	INR  L
@@ -524,129 +701,134 @@ L_FLN1:	CALL	L_PRNT
 L_FLBG:	LXI  D, BGFILE	; большой файл
 	JMP	L_FLN1
 ;
+; ====================================================
+; Разбор параметра с подстановкой "???????????" если имя не задано
+; ====================================================
 CPAR:	PUSH D
-	CALL	CPAR2	; разбор параметра
+	CALL	CPAR2		; разбор параметра (HL -> DE)
 	POP  D
+	RNZ			; если CPAR2 вернула ошибку (Z=0) -> сразу выходим с Z=0
 	INX  D
 	LDAX D
 	CPI  ' '
-	RNZ		; первый символ не пробел
+	JNZ	CPAR_OK		; имя задано -> выход
 	MVI  C, 11
 	MVI  A, '?'
-CP26:	STAX D
-	INX  D
-	DCR  C
-	JNZ	CP26	; заполняем вопросами
+	CALL	CP_FL		; имя пустое (только диск или нет параметра) -> 11 '?'
+CPAR_OK:XRA  A			; гарантируем Z=1 (успех)
 	RET
 ;
-CPAR2:	MOV  A, M	; копирование параметра с разбором в вид СР/М (HL -- откуда, DE -- куда)
-	ANA  A
-	JZ	CPNP	; ошибка -- нет параметра
-	CPI  ' '
-	INX  H
-	JZ	CPAR2	; пропускаем пробелы
-	LXI  B, 0DF08h	; B = !(020h), С - счётчик
-	MOV  A, M	; позиция [2] ":"
-	DCX  H		; [1]
-	CPI  ':'
-	MVI  A, 0	; номер диска 0	
-	JNZ	CP20	; в параметре нет буквы диска
-	MOV  A, M
-	SUI  041h
-	JC	CPER	; буква диска < "A" -- ошибка
-	CPI  008h
-	JNC	CPER	; буква диска >= "I" -- ошибка
-	INX  H		; [2] ":"
-	INX  H		; [3] "F"
-	INR  A
-CP20:	STAX D		; сохраняем номер диска
-	INX  D
-	ANA  A
-	JZ	CP21	; буквы диска не было
-	MOV  A, M	; [1]/[3] "F"
-	ANA  B		; == " " / 00
-	JZ	CPN0	; только буква диска -- заполняем пробелами до конца
-CP21:	MOV  A, M	; [2]/[4] "F"
-	INX  H
-	CPI  '*'
-	JZ	CPST	; дополняем вопросами до расширения
-	CPI  '.'
-	JZ	CPS2	; дополняем пробелами до расширения
-	STAX D		; сохраняем символ
-	ANA  B		; == " " / 00
-	JZ	CPSP	; дополняем пробелами до конца
-	INX  D
-	DCR  C
-	JNZ	CP21	; < 8 символов, поиск точки
-CP22:	MOV  A, M
-	INX  H
-	CPI  '.'
-	JZ	CP23	; цикл до точки +1
-	ANA  B
-	JNZ	CP22	; цикл до точки/пробела/нуля
-CPSP:	DCX  H
-	MVI  A, 3	; дополнение пробелами до конца
-	ADD  C
-	MOV  C, A
-	JMP	CPN2
-;
-CPS2:	CALL	CPN2	; дополнение пробелами
-CP23:	MVI  C, 3	; счётчик 2
-CP24:	MOV  A, M	; [х] расширение
-	CPI  '*'
-	JZ	CPS1	; дополняем вопросами до конца
-	STAX D
-	ANA  B		; == " " / 00
-	JZ	CPN2	; дополняем пробелами до конца
-	INX  D
-	INX  H
-	DCR  C
-	JNZ	CP24	; < 3 символов
-CP25:	MOV  A, M
-	INX  H
-	ANA  B		; == " " / 00
-	JNZ	CP25	; цикл до конца параметра
-	DCX  H
-	RET		; >>> Z = 1
-;	
-CPVF:	MVI  A, '?'	; заполняем вопросами
-	JMP	CPN1
-;
-CPNP:	XRA  A		; нет переметра -- диск 0
-	STAX D
-	INX  D
-CPN0:	MVI  C, 11	; заполняем пробелами
-CPN2:	MVI  A, ' '
-CPN1:	STAX D
-	INX  D
-	DCR  C
-	JNZ	CPN1
-	RET		; >>> Z = 1
-;	
-CPST:	CALL	CPVF	; дополнение вопросами
-	JMP	CP22	; к расширению
-;
-CPS1:	CALL	CPVF	; дополнение вопросами
-	JMP	CP25	; на выход
-;
-CPER:	XRA  A		; не имя файла
-	STAX D		; сохраняем диск 0
+; ====================================================
+; Разбор параметра в формат FCB CP/M (12 байт: диск + 8.3)
+; Вход:  HL = позиция в командной строке, DE = буфер FCB (12 байт)
+; Выход: HL = указатель на пробел/00h после параметра
+;        Z=1 -- успех, Z=0 -- ошибка (буква диска или лишняя точка)
+; ====================================================
+CPAR2:	PUSH D			; [начало FCB]
+	XRA  A
+	STAX D			; диск = 0 (по умолчанию)
 	INX  D
 	MVI  C, 11
-CPE0:	MOV  A, M
-	STAX D
-	ANA  B		; == " " / 00
-	JZ	CPN2	;CPE3	;
-	INX  D
+	MVI  A, ' '
+	CALL	CP_FL		; заранее заполняем 11 байт имени и расширения пробелами
+	POP  D			; DE = начало FCB
+CP_SP:	MOV  A, M		; пропускаем ведущие пробелы
+	ANA  A
+	RZ			; конец строки (параметра нет) -> Z=1
+	CPI  ' '
+	JNZ	CP_DR
 	INX  H
-	DCR  C
-	JNZ	CPE0	; перенос строки в параметр, до пробела/нуля
-CPE1:	MOV  A, M
-	INX  H
-	ANA  B
-	JNZ	CPE1	; цикл до пробела/нуля
+	JMP	CP_SP
+;
+CP_DR:	INX  H			; проверяем второй символ на ':'
+	MOV  A, M
 	DCX  H
-	RET		; >>> Z = 0 (ошибка)
+	CPI  ':'
+	JNZ	CP_NM		; буквы диска нет -> сразу к имени
+	MOV  A, M
+	ANI  0DFh		; a..h -> A..H
+	SUI  'A'
+	JC	CP_ER		; < 'A' -> ошибка
+	CPI  8
+	JNC	CP_ER		; >= 'I' -> ошибка
+	INR  A			; 1..8 ('A'..'H')
+	STAX D			; записываем номер диска в FCB[0]
+	INX  H			; пропускаем букву и ':'
+	INX  H
+CP_NM:	INX  D			; DE -> FCB+1 (поле имени, 8 байт)
+	MVI  C, 8
+	CALL	CP_SEC		; парсим имя (до 8 символов)
+	CPI  '.'
+	JNZ	CP_OK		; точки нет -> расширение уже заполнено пробелами, Z=1!
+	INX  H			; пропускаем '.'
+	CALL	CP_AD		; DE += C (переходим на FCB+9, поле расширения)
+	MVI  C, 3
+	CALL	CP_SEC		; парсим расширение (до 3 символов)
+	ANA  A
+	JZ	CP_OK		; конец строки -> успех (Z=1)
+	CPI  ' '
+	JNZ	CP_ER		; не пробел (значит вторая точка!) -> мотаем до пробела и возвращаем Z=0
+CP_OK:	XRA  A			; гарантируем Z=1
+	RET
+;
+CP_ER:	MOV  A, M		; ошибка диска: проматываем параметр до пробела или 00h
+	ANA  A
+	JZ	CP_ER1
+	CPI  ' '
+	JZ	CP_ER1
+	INX  H
+	JMP	CP_ER
+;
+CP_ER1:	INR  A			; гарантируем Z=0 (признак ошибки)
+	RET
+;
+; --- Парсинг одной секции (до C символов) из [HL] в [DE] ---
+CP_SEC:	MOV  A, M
+	ANA  A
+	RZ			; конец строки
+	CPI  ' '
+	RZ			; пробел (конец параметра)
+	CPI  '.'
+	RZ			; разделитель расширения
+	INX  H
+	CPI  '*'
+	JZ	CP_WL		; '*' -> заполняем остаток секции '?' и пропускаем хвост
+	CPI  'a'		; перевод a..z -> A..Z
+	JC	CP_ST
+	CPI  'z'+1
+	JNC	CP_ST
+	ANI  0DFh
+CP_ST:	STAX D
+	INX  D
+	DCR  C
+	JNZ	CP_SEC
+CP_SKP:	MOV  A, M		; пропускаем лишние символы секции (если > 8 или > 3)
+	ANA  A
+	RZ
+	CPI  ' '
+	RZ
+	CPI  '.'
+	RZ
+	INX  H
+	JMP	CP_SKP
+;
+CP_WL:	MVI  A, '?'		; заполняем оставшиеся C байт секции '?'
+	CALL	CP_FL
+	MVI  C, 0		; остаток секции = 0 (для корректного CP_AD)
+	JMP	CP_SKP
+;
+CP_FL:	STAX D			; заполнение C байт по адресу DE символом A
+	INX  D
+	DCR  C
+	JNZ	CP_FL
+	RET
+;
+CP_AD:	MOV  A, E		; DE += C
+	ADD  C
+	MOV  E, A
+	RNC
+	INR  D
+	RET
 ;
 ; ====================================================
 ;
@@ -747,7 +929,7 @@ PRN_NF:	LXI  B, 00820h	;MVI  B, 8
 			;MVI  C, ' '
 PNF0:	MOV  A, M
 	INX  H
-	CMP  C
+	CMP  C		; = ' '?
 	CNZ	PRINTA
 	DCR  B
 	JNZ	PNF0	; Вывод 8 символов из adr(HL) без пробелов
@@ -771,19 +953,19 @@ PRINTN:	MOV  A, M	; Вывод B символов из adr(HL)
 PRINT0:	MOV A,M		; Вывод строки из adr(HL) до кода 00h
 	ORA A
 	RZ		; >> выход при 00h
-	CALL PRINTA
+	CALL	PRINTA
 	INX H
-	JMP PRINT0
+	JMP	PRINT0
 ;
 L_PRNT:	MVI  C, 009h	; Вывод последовательности символов (до "$")
-	JMP     00005h
+	JMP	00005h
 ;
 PRHEX:	MOV  B, A	; вывод значения A в HEX
 	RRC
 	RRC
 	RRC
 	RRC
-	CALL    L_0245
+	CALL	   L_0245
 	MOV  A, B
 L_0245:	ORI	0F0h	; вывод полубайта в шестнадцатиричном формате
 	DAA
@@ -795,7 +977,7 @@ PRINTA:	PUSH PSW	; вывод на экран
 	PUSH D
 	MOV  E, A
 	MVI  C, 002h	; вывод на экран (1 символ)
-	CALL    00005h
+	CALL	00005h
 	POP  D
 	POP  H
 	POP  B
@@ -849,7 +1031,7 @@ SHELP:	.DB "Список доступных команд:", 0DH,0AH
 	.DB "EXIT - выход в ОС", 0Dh,0Ah,"$"
 UNDERC:	.DB "Функция в разработке", 0Dh,0Ah,"$"
 ;
-BUF:	.EQU	(((($+0BDEh) / 010h) + 1) * 010h)	; буфер для FAT16
+BUF:	.EQU	(((($+0BE0h) / 010h) + 1) * 010h)	; буфер для FAT16
 #include "FAT16.inc"
 #include "IDE.inc"
 ;
