@@ -1227,8 +1227,8 @@ F_RD2:	LXI  H, 0		; FBLEN=0 до чтения, HL сохранён
 	JNZ	F_RD2S		; в режиме F_SEEK пропускаем чтение сектора с диска!
 	CALL	FS_READ		; читаем 1 сектор напрямую в [HL]
 F_RD2E:	POP  B
-	POP  H
 	JC	F_RDER
+	POP  H
 	DCR  B
 	DCR  B			; BC -= 512
 	INR  H
