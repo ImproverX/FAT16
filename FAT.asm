@@ -568,9 +568,7 @@ C2F_NXT:LXI  H, 128
 	JNZ	C2F_RD		; продолжаем читать до 256 секторов
 	CALL	C2F_WRB		; буфер 32 КБ полон -> сбрасываем в FAT16
 	JNC	C2F_BLK		; и читаем следующую порцию 32 КБ
-C2F_ER:;	CALL	F_CLOSE
-;	LXI  D, FNAMES
-	CALL	F_DEL		; удаляем недописанный файл с FAT16
+C2F_ER:	CALL	F_DEL		; удаляем недописанный файл с FAT16
 	MVI  C, 16
 	CALL	BDOS_BF
 	LXI  D, ERROR
@@ -648,7 +646,9 @@ PDL_TR:	MOV  A, M		; обрезаем маску нулём по первому 
 	INX  H
 	JMP	PDL_TR
 ;
-PDL_TR0:MVI  M, 0
+PDL_TR0:XRA  A
+	MOV  M, A
+	STA	DLxCNT+1	; счётчик удалённых файлов = 0
 	CALL	F_OPEN		; открываем первый файл по маске (проверяет атрибуты и настраивает FATTR)
 	JC	L_ERRF		; ни одного файла не найдено -> "Ошибка"
 PDL_LP:	LXI  H, FNAME
@@ -656,17 +656,27 @@ PDL_LP:	LXI  H, FNAME
 	LXI  D, DOT3
 	CALL	L_PRNT		; "..."
 	CALL	F_DEL		; удаляем открытый файл (BUFDIR и позиция сканирования не тронуты!)
-	JC	L_ERRF		; >> Read-Only или ошибка диска
+	JC	PDL_ER		; >> Read-Only или ошибка диска
 	LXI  D, OK
 	CALL	L_PRNT		; " OK" + NEWLINE
-;	LXI  D, NEWLINE
-;	CALL	L_PRNT
+	LXI  H, DLxCNT+1
+	INR  M			; считаем только успешно удалённые
 	CALL	L_FRCL		; очищаем параметры закрытого файла перед следующим поиском (требуется перед FS_OPEN)
 DLxMSK:	LXI  D, 0		; DE = маска поиска
 	CALL	FS_FNFN		; продолжаем сканирование каталога со следующей записи!
-	RC			; файлы по маске закончились -> выход (C=0 после MAIN не проверяется)
+	JC	PDL_OK		; файлы по маске закончились -> выход (C=0 после MAIN не проверяется)
 	CALL	FS_OPEN		; открываем найденный файл
 	JMP	PDL_LP
+;
+PDL_ER:	LXI  D, ERROR		; "Ошибка"
+	CALL	L_PRNT
+	LXI  D, NEWLINE
+	CALL	L_PRNT
+PDL_OK:	LXI  D, DLDONE		; "Удалено файлов: "
+	CALL	L_PRNT
+DLxCNT:	MVI  A, 0		; счётчик (BCD после DAA)
+	DAA
+	JMP	PRHEX		; печать счётчика и выход из команды
 ;
 P_MD:
 P_RD:
@@ -1032,6 +1042,7 @@ NOFOUND:.DB " Файл не найден.$"
 BGFILE:	.DB " Файл больше 64Кб.$"
 NOROOM:	.DB " Нет места на диске.$"
 CPDONE:	.DB " Скопировано файлов: $"
+DLDONE:	.DB " Удалено файлов: $"
 SHELP:	.DB "Список доступных команд:", 0DH,0AH
 	.DB "DIR [маска имени файла]"
 	.DB " - показать содержимое"
