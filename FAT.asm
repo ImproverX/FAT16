@@ -323,24 +323,20 @@ P_COPY:	LDAX D
 	LXI  D, PAR1
 	CALL	CPAR
 	JNZ	CPY_ER0		; ошибка диска в 1-м параметре
+	PUSH H			; сохраняем позицию пробела/00h после 1-го параметра
 	LXI  D, PAR2
 	CALL	CPAR
+	POP  D			; DE = позиция пробела/00h после 1-го параметра
 	JNZ	CPY_ER0		; ошибка диска во 2-м параметре
+	XRA  A
+	STAX D			; терминируем 1-й параметр нулём ПОСЛЕ разбора PAR2
 	POP  H			; HL = начало 1-го параметра
 	LDA	PAR1
 	ORA  A
 	JNZ	CPM2FAT		; PAR1[0] != 0 -> CP/M -> FAT16
 	; --- ВЕТКА 1: FAT16 -> CP/M ---
-	SHLD	CPY_MSK+1	; запоминаем адрес маски источника
-CPY_TR:	MOV  A, M
-	ORA  A
-	JZ	CPY_TR1
-	CPI  ' '
-	JZ	CPY_TR0
-	INX  H
-	JMP	CPY_TR
-CPY_TR0:MVI  M, 0		; обрезаем маску источника нулём по пробелу
-CPY_TR1:CALL	CPY_MSK
+	SHLD	CPY_MSK+1	; запоминаем адрес маски источника (уже терминирована)
+	CALL	CPY_MSK
 	CALL	F_OPEN
 	JC	CPY04
 CPY01:	LXI  H, FNAME
@@ -372,17 +368,19 @@ F2C_PAD:MVI  M, 01Ah		; добивка хвоста 128-байтного сек�
 	MOV  A, L
 	ANI  07Fh
 	JNZ	F2C_PAD
-F2C_ALN:LXI  H, 127
-	DAD  D
-	MOV  A, L
-	RAL
+F2C_ALN:			; HL кратен 128; BufLD кратен 256 -> BC = (HL-BufLD)/128
 	MOV  A, H
+	SUI  BufLD/256		; X = разница страниц
+	MOV  C, A
+	MVI  B, 0
+	MOV  A, L
+	RAL			; CY = бит 7 регистра L (1 если +128 байт, 0 если кратно 256)
+	MOV  A, C
+	RAL			; BC = (HL - BufLD) / 128
+	MOV  C, A
+	MOV  A, B
 	RAL
-	MOV  L, A
-	MVI  A, 0
-	RAL
-	MOV  B, A
-	MOV  C, L		; BC = (DE + 127) / 128 записей CP/M
+	MOV  B, A		; BC = число записей CP/M (0..256)
 	LXI  D, BufLD
 F2C_WR:	PUSH B
 	PUSH D
@@ -425,7 +423,7 @@ F2C_RDE:LXI  D, ERROR
 	CALL	L_PRNT
 	MVI  C, 16
 	CALL	BDOS_BF
-	MVI  C, 19	; удаление ошибочного файла
+	MVI  C, 19		; удаление ошибочного файла
 	CALL	BDOS_BF
 	LXI  D, NEWLINE
 	CALL	L_PRNT
@@ -455,9 +453,6 @@ CPM2FAT:LDA	PAR2
 	SHLD	C2F_PTR+1
 	XRA  A
 	STA	C2F_CNT+1
-;	LXI  H, PAR1+12
-;	LXI  B, 36-12
-;	CALL	ZEROMEM		; обнуляем EX, S1, S2, RC в FCB поиска перед Search First
 	LXI  D, PAR1
 	MVI  C, 17		; Search First
 	CALL	5
@@ -494,7 +489,7 @@ C2F_CP:	LDAX D
 C2F_GO:	LHLD	C2F_PTR+1	; конец списка имён = базовый адрес буфера данных
 	SHLD	C2F_BLK+1	; подставляем адрес прямо в LXI D в начале C2F_BLK
 	SHLD	C2F_WRB+1	; подставляем адрес прямо в LXI H в начале C2F_WRB
-	LXI  H, BufLD		; возвращаем указатель чтения списка на начало BufLD!
+	LXI  H, BufLD		; возвращаем указатель чтения списка на начало BufLD
 	SHLD	C2F_PTR+1
 C2F_CNT:MVI  A, 0
 	ORA  A
@@ -525,7 +520,7 @@ C2F_PTR:LXI  H, BufLD		; HL = текущее 11-байтное имя в спи�
 	SHLD	C2F_PTR+1
 	LXI  H, BUFF+12
 	LXI  B, 36-12
-	CALL	ZEROMEM		; очищаем хвост FCB (используем ZEROMEM из FAT16.inc)
+	CALL	ZEROMEM		; очищаем хвост FCB (ZEROMEM из FAT16.inc)
 	MVI  C, 15		; Open File CP/M
 	CALL	BDOS_BF
 	INR  A
@@ -533,12 +528,13 @@ C2F_PTR:LXI  H, BufLD		; HL = текущее 11-байтное имя в спи�
 	XRA  A
 	STA	BUFF+32		; обнуляем Current Record (CR) после Open File
 	LXI  D, FNAMES
-	CALL	F_DEL		; удаляем старый файл на FAT16, если был
+	CALL	F_OPEN		; открываем старый файл на FAT16, если он существует
+	CNC	F_DEL		; удаляем его только если F_OPEN вернула C=0 (файл найден)
 	LXI  D, FNAMES
 	CALL	F_CREATE	; создаём и открываем новый файл на FAT16
 	JC	C2F_ER
 	; --- Блочное чтение до 32 КБ (256 секторов CP/M) и сброс в FAT16 ---
-C2F_BLK:LXI  D, BufLD		; сюда запишется реальный базовый адрес буфера
+C2F_BLK:LXI  D, BufLD		; сюда записывается реальный базовый адрес буфера
 	LXI  B, 256		; порция до 256 секторов CP/M (32 КБ)
 C2F_RD:	PUSH B
 	PUSH D
@@ -572,8 +568,8 @@ C2F_NXT:LXI  H, 128
 	JNZ	C2F_RD		; продолжаем читать до 256 секторов
 	CALL	C2F_WRB		; буфер 32 КБ полон -> сбрасываем в FAT16
 	JNC	C2F_BLK		; и читаем следующую порцию 32 КБ
-C2F_ER:	CALL	F_CLOSE
-	LXI  D, FNAMES
+C2F_ER:;	CALL	F_CLOSE
+;	LXI  D, FNAMES
 	CALL	F_DEL		; удаляем недописанный файл с FAT16
 	MVI  C, 16
 	CALL	BDOS_BF
@@ -582,7 +578,7 @@ C2F_ER:	CALL	F_CLOSE
 	JMP	CPY04
 ;
 	; --- Вспомогательные подпрограммы CPM2FAT ---
-C2F_WRB:LXI  H, BufLD		; сюда запишется тот же базовый адрес
+C2F_WRB:LXI  H, BufLD		; сюда записывается тот же базовый адрес
 	MOV  A, E
 	SUB  L
 	MOV  C, A
@@ -624,13 +620,13 @@ CF_SK1:	INX  H
 	JNZ	CF_LP1
 	XCHG			; HL = BUFF+12
 	LXI  B, 36-12
-	CALL	ZEROMEM		; чистим хвост FCB (используем ZEROMEM из FAT16.inc)
+	CALL	ZEROMEM		; чистим хвост FCB (ZEROMEM из FAT16.inc)
 	LXI  D, ARROW
 	CALL	L_PRNT
 	LXI  H, BUFF
 	MOV  A, M
-	INX  H
 	ORA  A
+	INX  H
 	JZ	CF_ND
 	ADI  040h
 	CALL	PRINTA
@@ -640,8 +636,38 @@ CF_ND:	CALL	PRN_NF		; печатаем имя назначения
 	LXI  D, DOT3
 	JMP	L_PRNT
 ;
-P_DEL:
-P_ERA:
+P_DEL:	LDAX D
+	ORA  A
+	JZ	L_ERRF		; нет параметров -> ошибка
+	MOV  H, D
+	MOV  L, E
+	SHLD	DLxMSK+1	; сохраняем адрес маски поиска
+PDL_TR:	MOV  A, M		; обрезаем маску нулём по первому пробелу / нулю / табуляции
+	CPI  ' '+1
+	JC	PDL_TR0
+	INX  H
+	JMP	PDL_TR
+;
+PDL_TR0:MVI  M, 0
+	CALL	F_OPEN		; открываем первый файл по маске (проверяет атрибуты и настраивает FATTR)
+	JC	L_ERRF		; ни одного файла не найдено -> "Ошибка"
+PDL_LP:	LXI  H, FNAME
+	CALL	PRN_NF		; печатаем имя удаляемого файла
+	LXI  D, DOT3
+	CALL	L_PRNT		; "..."
+	CALL	F_DEL		; удаляем открытый файл (BUFDIR и позиция сканирования не тронуты!)
+	JC	L_ERRF		; >> Read-Only или ошибка диска
+	LXI  D, OK
+	CALL	L_PRNT		; " OK" + NEWLINE
+;	LXI  D, NEWLINE
+;	CALL	L_PRNT
+	CALL	L_FRCL		; очищаем параметры закрытого файла перед следующим поиском (требуется перед FS_OPEN)
+DLxMSK:	LXI  D, 0		; DE = маска поиска
+	CALL	FS_FNFN		; продолжаем сканирование каталога со следующей записи!
+	RC			; файлы по маске закончились -> выход (C=0 после MAIN не проверяется)
+	CALL	FS_OPEN		; открываем найденный файл
+	JMP	PDL_LP
+;
 P_MD:
 P_RD:
 P_REN:
@@ -991,7 +1017,7 @@ ALLFILS:.DB "*.*",0
 ;
 ABOUT:	.DB 01Bh, 05Bh
 	.DB " FAT16 для МДОС/РДС Вектор-06ц"
-	.DB ", версия 0.4 (c)Improver,2026"
+	.DB ", версия 0.5 (c)Improver,2026"
 	.DB 0Dh, 0Ah, 0Ah, "$"
 PROMPT:	.DB 0DH,0AH,"FAT:$"
 SDIR:	.DB " DIR$"
@@ -1019,8 +1045,8 @@ SHELP:	.DB "Список доступных команд:", 0DH,0AH
 	.DB "RUN <имя файла>.[COM|ROM|R0M]"
 	.DB " - загрузить в память"
 	.DB " и запустить выполнение", 0DH,0AH
-;;	.DB "DEL(или ERA) <имя файла>"
-;;	.DB " - удалить файл", 0DH,0AH
+	.DB "DEL(или ERA) <имя файла>"
+	.DB " - удалить файл", 0DH,0AH
 ;;	.DB "REN <имя файла>"
 ;;	.DB " <новое имя файла>"
 ;;	.DB " - "
@@ -1031,13 +1057,13 @@ SHELP:	.DB "Список доступных команд:", 0DH,0AH
 	.DB "EXIT - выход в ОС", 0Dh,0Ah,"$"
 UNDERC:	.DB "Функция в разработке", 0Dh,0Ah,"$"
 ;
-BUF:	.EQU	(((($+0BE0h) / 010h) + 1) * 010h)	; буфер для FAT16
+BUF:	.EQU	(((($+0BEEh) / 010h) + 1) * 010h)	; буфер для FAT16
 #include "FAT16.inc"
 #include "IDE.inc"
 ;
 ;BUF:	.EQU	((($ / 010h) + 1) * 010h)		; начало буферов для FAT16
 BUFF:	.EQU	EBUF16					; БУФ -- блок управления файлом СР/М, 32-36 байт
-BufLD:	.EQU	((((BUFF + 36) / 0100h) + 1) * 0100h)	; Буфер для загрузки данных, выравнивание по 0ХХ00h
+BufLD:	.EQU	((((BUFF + 36) / 0100h) + 1) * 0100h)	; Буфер для загрузки данных, выравнивание по 0ХХ00h, нужно >= 8000h + 11х255 байтов
 ;
 EndProg:              ; метка конца программы - определение свободного места
 ;	.dw $-FS_RST
