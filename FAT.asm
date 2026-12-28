@@ -339,7 +339,8 @@ P_COPY:	LDAX D
 	CALL	CPY_MSK
 	CALL	F_OPEN
 	JC	CPY04
-CPY01:	LXI  H, FNAME
+CPY01:	XRA  A			; номер диска = 0 (не задан)
+	LXI  H, FNAME
 	CALL	CPY_FCB		; печать "SRC -> D:DST...", сборка FCB в BUFF
 	MVI  C, 19
 	CALL	BDOS_BF		; удалить старый файл CP/M
@@ -497,21 +498,13 @@ C2F_CNT:MVI  A, 0
 C2F_FL:
 C2F_PTR:LXI  H, BufLD		; HL = текущее 11-байтное имя в списке
 	PUSH H
-	CALL	CPY_FCB		; печать "SRC -> DST...", сборка имени назначения в BUFF+1
-	; Формируем ASCIIZ "8.3" из BUFF+1 в FNAMES
-	LXI  B, BUFF+1
-	LXI  D, FNAME
-	LXI  H, FNAMES
-	MVI  A, 8
-	CALL	L_NFCP
-	MVI  M, '.'
-	INX  H
-	MVI  A, 3
-	CALL	L_NFCP
-	MVI  M, 0
 	; Настраиваем FCB в BUFF на чтение исходного файла CP/M
 	LDA	PAR1
 	STA	BUFF		; диск источника CP/M
+	CALL	CPY_FCB		; печать "SRC -> DST...", сборка имени назначения в BUFF+1
+	; Формируем ASCIIZ "8.3" из BUFF+1 в FNAMES
+	LXI  B, BUFF+1
+	CALL	FRN_NM		; [FAT16] копирование ИФ из адреса в BC в FNAME (11 байт) в FNAMES (8.3)
 	POP  D			; DE = текущее 11-байтное имя в списке
 	LXI  H, BUFF+1
 	LXI  B, 11
@@ -520,7 +513,7 @@ C2F_PTR:LXI  H, BufLD		; HL = текущее 11-байтное имя в спи�
 	SHLD	C2F_PTR+1
 	LXI  H, BUFF+12
 	LXI  B, 36-12
-	CALL	ZEROMEM		; очищаем хвост FCB (ZEROMEM из FAT16.inc)
+	CALL	ZEROMEM		; [FAT16] очищаем хвост FCB
 	MVI  C, 15		; Open File CP/M
 	CALL	BDOS_BF
 	INR  A
@@ -528,9 +521,10 @@ C2F_PTR:LXI  H, BufLD		; HL = текущее 11-байтное имя в спи�
 	XRA  A
 	STA	BUFF+32		; обнуляем Current Record (CR) после Open File
 	LXI  D, FNAMES
+	PUSH D
 	CALL	F_OPEN		; открываем старый файл на FAT16, если он существует
 	CNC	F_DEL		; удаляем его только если F_OPEN вернула C=0 (файл найден)
-	LXI  D, FNAMES
+	POP  D
 	CALL	F_CREATE	; создаём и открываем новый файл на FAT16
 	JC	C2F_ER
 	; --- Блочное чтение до 32 КБ (256 секторов CP/M) и сброс в FAT16 ---
@@ -598,9 +592,10 @@ CPY_OK:	LXI  D, OK		; печать " OK" и инкремент счётчика 
 	INR  M
 	RET
 ;
-; Печать "HL -> D:DST..." и сборка FCB назначения в BUFF (HL = 11 байт имени источника)
+; Печать "D:SRC -> D:DST..." и сборка FCB назначения в BUFF
+; Вход: A= диск, HL= адрес 11 байт имени источника
 CPY_FCB:PUSH H
-	CALL	PRN_NF		; печатаем имя источника
+	CALL	PRN_NFD		; печатаем имя источника
 	POP  D			; DE = имя источника (11 байт)
 	LXI  H, BUFF+1
 	LXI  B, 11
@@ -623,14 +618,8 @@ CF_SK1:	INX  H
 	CALL	L_PRNT
 	LXI  H, BUFF
 	MOV  A, M
-	ORA  A
 	INX  H
-	JZ	CF_ND
-	ADI  040h
-	CALL	PRINTA
-	MVI  A, ':'
-	CALL	PRINTA
-CF_ND:	CALL	PRN_NF		; печатаем имя назначения
+	CALL	PRN_NFD		; печатаем имя назначения
 	LXI  D, DOT3
 	JMP	L_PRNT
 ;
@@ -961,7 +950,13 @@ KBDIN:	MVI  C, 006h	; прямой консольный ввод/вывод (Dir
 	RET		; в A -- ASCII-код нажатой клавиши
 ;
 ;------------------------------------------------------------------
-PRN_NF:	LXI  B, 00820h	;MVI  B, 8
+PRN_NFD:ORA  A
+	JZ	PRN_NF	; нет указания номера диска
+	ADI  040h
+	CALL	PRINTA
+	MVI  A, ':'
+	CALL	PRINTA
+PRN_NF:	LXI  B, 00820h	;MVI  B, 8	; вывод имени файла
 			;MVI  C, ' '
 PNF0:	MOV  A, M
 	INX  H
@@ -1068,7 +1063,7 @@ SHELP:	.DB "Список доступных команд:", 0DH,0AH
 	.DB "EXIT - выход в ОС", 0Dh,0Ah,"$"
 UNDERC:	.DB "Функция в разработке", 0Dh,0Ah,"$"
 ;
-BUF:	.EQU	(((($+0BEEh) / 010h) + 1) * 010h)	; буфер для FAT16
+BUF:	.EQU	(((($+0BC7h) / 010h) + 1) * 010h)	; буфер для FAT16
 #include "FAT16.inc"
 #include "IDE.inc"
 ;
