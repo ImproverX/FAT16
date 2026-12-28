@@ -430,8 +430,8 @@ FAT_SET:PUSH H			; [новое значение]
 	MOV  M, B		; пишем старший байт
 	MVI  A, 1
 	STA	BUFCHG		; помечаем буфер изменённым
-	CALL	CHK_EOF		; проверка на маркер конца FFF8h..FFFFh
-	RET
+	JMP	CHK_EOF		; проверка на маркер конца FFF8h..FFFFh
+;	RET
 ;
 CHK_EOF:			; проверка на маркер конца FFF8h..FFFFh
 	MOV  A, D
@@ -541,7 +541,7 @@ FS_NEXT:LDA	DIRREC
 	JZ	FSNX0
 	SHLD	CURCLS
 FSNX0:	CALL	FS_RDWR		; вычисление номера следующего сектора каталога
-	RC			; если каталог закончился или ошибка FAT -> выход с C=1!
+	RC			; если каталог закончился или ошибка FAT -> выход с C=1
 	CALL	SDIRSC		; сохраняем номер сектора текущей директории и читаем сектор в BUFDIR
 	RC
 	XRA  A
@@ -560,6 +560,12 @@ FSNFP:	MVI  H, 0		; HL = [00][DIRREC]
 	LXI  D, BUFDIR
 	DAD  D			; HL = HL * 32 + BUFDIR
 	RET
+;
+GETREC:	LDA	DIRREC
+	DCR  A
+	ANI  0Fh
+	MOV  L, A
+	JMP	FSNFP
 ;
 FAT_EOF:LXI  H, 0		; обнуление BNEXT
 	SHLD	BNEXT		; номер следующего кластера файла
@@ -1054,15 +1060,7 @@ FS_OPEN:		; << открытие объекта. Предварительно т�
 	XRA  A		; старшее слово = 0 (FAT16)
 	STA	BLKLEN	; счётчик секторов в кластере = 0
 	POP  B		; BC = адрес записи каталога
-	LXI  D, FNAME	; DE = приёмник сырого имени (11 байт)
-	LXI  H, FNAMES	; HL = приёмник строки "8.3"
-	MVI  A, 8
-	CALL	L_NFCP
-	MVI  M, '.'
-	INX  H
-	MVI  A, 3
-	CALL	L_NFCP
-	MVI  M, 0	; терминатор FNAMES
+	CALL	FRN_NM	; копирование ИФ из адреса в BC в FNAME (11 байт) в FNAMES (8.3)
 	LDAX B		; байт атрибута (запись+11)
 	STA	FATTR	; сохраняем атрибуты
 	ANI  018h
@@ -1071,8 +1069,8 @@ FS_OPEN:		; << открытие объекта. Предварительно т�
 	DAD  B
 	XCHG
 	LXI  H, FLEN
-	CALL	COPY4	; 4 байта little-endian
-	RET
+	JMP	COPY4	; 4 байта little-endian
+;	RET
 ;
 L_FRCL:	LXI  H, 0	; очистка записи параметров файла
 	SHLD	FBLEN
@@ -1196,8 +1194,8 @@ F_RDLP:	MOV  A, B		; Основной цикл чтения (BC байт)
 	CZ	COPY		; копируем; после COPY: HL = новый приёмник
 	POP  B			; BC = avail
 	CALL	ADV_POS		; FPOSR += avail
-	LXI  D, 0
-	XCHG
+;;	XCHG
+	LXI  H, 0
 	SHLD	FBLEN		; FBLEN = 0 (буфер исчерпан)
 	POP  B			; BC = остаток запроса
 	PUSH H			; [новый приёмник]
@@ -1587,11 +1585,7 @@ FCL_FAT:LDA	BUFCHG
 	RC
 	CALL	RDIRSC		; чтение сектора каталога из DIRSEC
 	RC
-	LDA	DIRREC
-	DCR  A
-	ANI  0Fh
-	MOV  L, A
-	CALL	FSNFP		; HL = адрес 32-байтной записи файла в BUFDIR
+	CALL	GETREC		; HL = адрес 32-байтной записи файла в BUFDIR
 	PUSH H
 	LXI  D, 26		; смещение FstClusLO
 	DAD  D
@@ -1744,11 +1738,7 @@ F_DEL:	LDA	FATTR
 	RNZ
 	CALL	RDIRSC		; перечитываем сектор каталога в BUFDIR (на случай изменения)
 	RC
-	LDA	DIRREC
-	DCR  A
-	ANI  0Fh
-	MOV  L, A
-	CALL	FSNFP		; HL = адрес 32-байтной записи файла в BUFDIR
+	CALL	GETREC		; HL = адрес 32-байтной записи файла в BUFDIR
 	MVI  M, 0E5h		; помечаем запись удалённой (E5h)
 	CALL	WDIRSC		; записываем обновлённый сектор каталога на диск
 	RC			; ошибка записи каталога -> C=1
@@ -1807,11 +1797,7 @@ F_REN:	LDA	FATTR
 	CALL	RDIRSC		; BUFDIR снова держит сектор записи файла
 	JC	FRN_ER
 	; Находим 32-байтную запись и пишем новое имя
-	LDA	DIRREC
-	DCR  A
-	ANI  0Fh
-	MOV  L, A
-	CALL	FSNFP		; HL = адрес записи в BUFDIR
+	CALL	GETREC		; HL = адрес записи в BUFDIR
 	PUSH H
 	LXI  D, FNAMES		; DE = 11 байтов нового имени
 	LXI  B, 11
@@ -1838,11 +1824,7 @@ FRN_ER:	; Ошибка ("занято", RDIRSC, WDIRSC): имя файла на 
 	; единственный источник СТАРОГО имени, FNAME/FNAMES затёрты сканом
 	CALL	RDIRSC		; перечитываем сектор записи файла
 	JC	FRN_SK		; двойная ошибка чтения -- имя не восстановить
-	LDA	DIRREC
-	DCR  A
-	ANI  0Fh
-	MOV  L, A
-	CALL	FSNFP		; HL = адрес записи на диске -- старое имя
+	CALL	GETREC		; HL = адрес записи на диске -- старое имя
 	MOV  B, H
 	MOV  C, L
 	CALL	FRN_NM		; FNAME/FNAMES -- снова старое имя
