@@ -343,6 +343,7 @@ L_FLD:	PUSH B
 L_FLD0:	LHLD	FLEN	; 16-битная длина
 	CMP  H
 	JC	L_FLBG	; >= лимита -- большой файл
+	MOV  A, H
 	CPI  09Fh - (BufLD / 256)	; хвост ROM/R0M попадёт на КД?
 	JC	L_FLD1	; -> нет
 	DI
