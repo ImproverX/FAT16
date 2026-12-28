@@ -229,7 +229,7 @@ L_RN8:	MOV  A, E
 	PUSH D
 	MOV  B, D	; передаём признак типа (1=COM, 0=ROM/R0M) в B
 	LXI  D, BUFF
-	CALL	L_FLD	; загрузка файла в буфер
+	CALL	L_FLD	; загрузка файла в буфер (там проверяется ограничение на размер)
 	POP  B
 	JC	L_ERRF	; файл не найден
 	INX  H		; HL = после загруженного файла
@@ -326,6 +326,44 @@ L_RNEX:	MVI  M, '.'
 	LXI  D, 0000h	; (r0m)
 	JNC	L_RN8	; >>
 	JMP	L_ERRF
+;
+L_FLD:	PUSH B
+	CALL	F_OPEN	; открываем файл из DE 	<< загрузка файла в память //LXI  D, RFILE
+	POP  B
+	JC	L_FLNO	; файл не найден
+	LHLD	FLENH
+	MOV  A, H
+	ORA  L
+	JNZ	L_FLBG	; >64Кб -- сразу большой файл
+	MOV  A, B	; проверка размера:  COM <= 32к-1 (7FFFh), ROM/R0M <= 56к-1 (0DFFFh)
+	ORA  A		; com?
+	MVI  A, 0DFh
+	JZ	L_FLD0	; rom/r0m -> 56к-1
+	MVI  A, 07Fh	; com -> 32к-1
+L_FLD0:	LHLD	FLEN	; 16-битная длина
+	CMP  H
+	JC	L_FLBG	; >= лимита -- большой файл
+	CPI  09Fh - (BufLD / 256)	; хвост ROM/R0M попадёт на КД?
+	JC	L_FLD1	; -> нет
+	DI
+	XRA  A
+	OUT  010h	; отключаем КД
+L_FLD1:	PUSH H
+	PUSH H
+	POP  B		; размер файла
+	LXI  H, BufLD	; куда грузить
+	CALL	F_READ	; читаем файл в память
+	POP  D		; DE = FLEN
+	RET		;RC		; если F_READ вернула ошибку диска -> выход с C=1
+;	MOV  A, L
+;	ORA  A		; проверяем: L уже равен 00h (размер файла кратен 256)?
+;	RZ		; да -> хвост добивать не нужно, L уже 00h!
+;	MVI  A, 01Ah
+;L_FL0:	MOV  M, A
+;	INR  L
+;	JNZ	L_FL0	; дополняем файл значениями 1А
+;	MOV  L, E	; HL = последний адрес в памяти +1
+;	RET
 ;
 MOVER:	POP  D
 	MOV  M, E
@@ -831,39 +869,6 @@ L_ERRF:	LXI  D, ERROR
 	CALL	L_PRNT
 	XRA  A
 	INR  A		; снятие признака Z
-	RET
-;
-L_FLD:	PUSH B
-	CALL	F_OPEN	; открываем файл из DE 	<< загрузка файла в память //LXI  D, RFILE
-	POP  B
-	JC	L_FLNO	; файл не найден
-	LHLD	FLENH
-	MOV  A, H
-	ORA  L
-	JNZ	L_FLBG	; >64Кб -- сразу большой файл
-	MOV  A, B	; проверка размера:  COM <= 32к-1 (7FFFh), ROM/R0M <= 56к-1 (0DFFFh)
-	ORA  A		; com?
-	MVI  A, 0DFh
-	JZ	L_FLD0	; rom/r0m -> 56к-1
-	MVI  A, 07Fh	; com -> 32к-1
-L_FLD0:	LHLD	FLEN	; 16-битная длина
-	CMP  H
-	JC	L_FLBG	; >= лимита -- большой файл
-L_FLDN:	PUSH H
-	PUSH H
-	POP  B		; размер файла
-	LXI  H, BufLD	; куда грузить
-	CALL	F_READ	; читаем файл в память
-	POP  D		; DE = FLEN
-	RC		; если F_READ вернула ошибку диска -> выход с C=1
-	MOV  A, L
-	ORA  A		; проверяем: L уже равен 00h (размер файла кратен 256)?
-	RZ		; да -> хвост добивать не нужно, L уже 00h!
-	MVI  A, 01Ah
-L_FL0:	MOV  M, A
-	INR  L
-	JNZ	L_FL0	; дополняем файл значениями 1А
-	MOV  L, E	; HL = последний адрес в памяти +1
 	RET
 ;
 L_FLNO:	LXI  D, NOFOUND
