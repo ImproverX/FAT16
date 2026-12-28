@@ -236,13 +236,41 @@ L_RN8:	MOV  A, E
 	SHLD	MVR0+1	; -- пересылка в 0100h
 	SHLD	LxRST+1	; адрес ПП перемещения
 	MOV  A, B
+	DI
 	ORA  A
 	JNZ	L_RN7	; >> (com)
 	OUT  010h	; отключение КД (для ROM)
 	OUT  011h
 	STA	LxR2	; затираем DAD SP
-L_RN7:	DI
-	POP  H		; очистка стека от адреса возврата
+	MVI  A, 0C9h	; =RET
+	STA	00038h	; (RST 7)
+	PUSH D		; сохраняем FLEN
+	EI		; запись палитры и опрос клавиатуры
+	HLT
+	DI
+	LXI  H, 02D80h	; загружаем цвет 1 в L и цвет 2 в H
+	LXI  D, 0100Fh	; D - счётчик, E - физ.цвет
+L_PL16:	MOV  A, E
+	OUT     002h	; палитра -- выбор математического цвета
+	ANI     002h
+	MOV  A, L	; A = L, если (физ.цвет & 06) = 0
+	JZ      L_COL1
+	MOV  A, H	; и A = H, если (физ.цвет & 06) <> 0
+L_COL1:	OUT     00Ch	; палитра -- установка физического цвета
+	PUSH PSW
+	POP  PSW
+	PUSH PSW
+	POP  PSW	; задержка
+	DCR  E
+	DCR  D		; (счётчик -1)
+	OUT     00Ch	; палитра -- установка физического цвета, ещё раз
+	JNZ     L_PL16	; цикл установки палитры, 16 раз
+	XRA  A
+	OUT     002h	; в порт B -- цвет бордюра
+	DCR  A
+	OUT     003h	; в порт А -- входы ие7 = 0FFh (сдвиг экрана)
+	POP  D		; DE = FLEN
+L_RN7:	POP  H		; очистка стека от адреса возврата
 	LXI  H, 0000h
 LxR2:	DAD SP		; меняется на NOP в случае ROM/R0M
 	SHLD	MVR1+1	; ... <SP>
@@ -256,11 +284,8 @@ L_R1:	LDAX D
 	INX  H
 	DCR  C
 	JNZ	L_R1	; копирование ПП перемещения
-LxR5:	LXI  D, 0100h	; куда перемещать
-	POP  H		; = FLEN
-	XCHG
-;	DAD  D
-;	XCHG
+	POP  D		; = FLEN
+LxR5:	LXI  H, 0100h	; куда перемещать
 	INX  D
 	XRA  A		; сброс признака С
 	MOV  A, D
@@ -268,7 +293,7 @@ LxR5:	LXI  D, 0100h	; куда перемещать
 	MOV  B, A
 	MOV  A, E
 	RAR
-	MOV  C, A	; BC = (BC + Start)/2 -- сколько перемещать
+	MOV  C, A	; BC = FLEN/2 -- сколько перемещать
 	LXI SP, BufLD	; откуда
 LxRST:	JMP	0000h	; поехали! (адрес меняется)
 ;
