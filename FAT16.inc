@@ -28,7 +28,9 @@ BUFCHG:	.EQU	FATTR+1		; признак "буфер был изменён"
 FATNUM:	.EQU	BUFCHG+1	; число копий таблицы FAT
 FATLEN:	.EQU	FATNUM+1	; размер одной таблицы FAT в секторах
 CLSNUM:	.EQU	FATLEN+2	; количество кластеров данных
-EBUF16:	.EQU	CLSNUM+2	; конец буферов и данных FAT16
+FTIME:	.EQU	CLSNUM+2	; текущее время в формате FAT16 (2 байта: ЧЧЧЧЧМММ МММССССС)
+FDATE:	.EQU	FTIME+2		; текущая дата в формате FAT16 (2 байта: ГГГГГГГМ МММДДДДД)
+EBUF16:	.EQU	FDATE+2		; конец буферов и данных FAT16
 ;
 ;+FS_RST	; перечитать ФС
 ;+FS_FNFF	; поиск первого файла, 			DE - имя файла/маска (строка "8.3"), выход: HL - ссылка на строку записи FAT
@@ -1614,6 +1616,7 @@ FCL_NZ:	MOV  A, M
 	LXI  B, 2
 	CALL	COPY
 FCL_SZ:	POP  H
+	CALL	SET_TM		; обновляем WrtTime и WrtDate (+22..+25), если FDATE != 0
 	LXI  D, 28		; смещение FileSize (4 байта)
 	DAD  D			; HL = приёмник в BUFDIR
 	LXI  D, FLEN		; DE = источник (FLEN:FLENH)
@@ -1812,6 +1815,7 @@ FCR_FD:	PUSH H			; [адрес записи]
 	DAD  D
 	MOV  M, A		; записываем байт атрибута (запись+11)
 	POP  H			; возвращаем HL = начало 32-байтной записи в BUFDIR
+	CALL	SET_TM		; записываем FTIME:FDATE в WrtTime/WrtDate (+22..+25)
 	XRA  A			; C=0 (успех)
 	RET
 ;
@@ -2108,4 +2112,19 @@ FSK_ER:	POP  D			; D = исходный FATTR
 	MOV  A, D
 	STA	FATTR		; восстанавливаем FATTR (сбрасываем бит 6)
 	RET			; флаг C сохранён из F_READ!
+;
+; ------------------------------------------------------------------------
+; --- Запись FTIME:FDATE в поля WrtTime/WrtDate (+22..+25) записи [HL] ---
+; Сохраняет HL (начало 32-байтной записи в BUFDIR)
+;
+SET_TM:	LDA	FDATE+1		; проверяем, задана ли дата (FDATE != 0)
+	ORA  A
+	RZ
+	PUSH H
+	LXI  D, 22		; смещение DIR_WrtTime (+22) и DIR_WrtDate (+24)
+	DAD  D
+	LXI  D, FTIME		; 4 байта: FTIME (2 б) + FDATE (2 б)
+	CALL	COPY4
+	POP  H
+	RET
 ;
