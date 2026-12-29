@@ -2,16 +2,22 @@
 CMSTR:	.EQU	00080h	; буфер командной строки
 PAR1:	.EQU	0005Ch
 PAR2:	.EQU	0006Ch
+CDATE:	.EQU	05D9Dh	; = 29.12.2026
+CTIME:	.EQU	000E0h	; = 00:07:00
 ;
 	.ORG	00100H
 START:	LXI  D, ABOUT
 	CALL	L_PRNT
-	CALL	   FS_RST	; сброс ФС
+	CALL	FS_RST	; сброс ФС
 	LXI  D, ST_FAT
 	JC	L_PRNT	; >> вывод ошибки и выход
 ;
 	LXI  D, ALLFILS
-	CALL	   C_DIR	; команда DIR *
+	CALL	C_DIR	; команда DIR *
+	LXI  H, CDATE
+	SHLD	FDATE
+	LXI  H, CTIME
+	SHLD	FTIME
 ;
 ; ===== основной цикл =====
 ;
@@ -1217,7 +1223,7 @@ SHELP:	.DB "Список доступных команд:", 0DH,0AH
 	.DB "EXIT - выход в ОС", 0Dh,0Ah,"$"
 UNDERC:	.DB "Функция в разработке", 0Dh,0Ah,"$"
 ;
-BUF:	.EQU	(((($+0CC7h) / 010h) + 1) * 010h)	; буфер для FAT16
+BUF:	.EQU	(((($+0CDFh) / 010h) + 1) * 010h)	; буфер для FAT16
 #include "FAT16.inc"
 #include "IDE.inc"
 ;
